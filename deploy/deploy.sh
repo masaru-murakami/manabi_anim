@@ -44,7 +44,7 @@ gcloud run deploy "$SERVICE" --project "$PROJECT" --region "$REGION" --source . 
   --set-env-vars "^|^GOOGLE_CLIENT_ID=$CLIENT_ID|LEARNING_ADMINS=$ADMINS|LEARNING_ALLOWED_DOMAINS=$DOMAINS|MIRROR_GCS_BUCKET=$BUCKET" \
   --set-secrets "LEARNING_TOKEN_SECRET=$SECRET:latest"
 
-URL=$(gcloud run services describe "$SERVICE" --project "$PROJECT" --region "$REGION" --format='value(status.url)')
+URL=https://$SERVICE-$NUM.$REGION.run.app # Google ログインはこの URL で使う(もう1つの *.a.run.app の URL では origin が合わない)
 echo
 echo "公開しました: $URL"
 echo "初回は、Google Cloud コンソールの「認証情報」→ OAuth クライアントの「承認済みの JavaScript 生成元」に、この URL を追加してください。"
