@@ -1,0 +1,28 @@
+/* マナビアニメの共通(ホーム・ログイン・管理画面)。ツールの画面(paint.html など)は各ファイルの中に持つ */
+:root { --bg: #16181d; --panel: #22252c; --fg: #e8e8ea; --muted: #9aa0aa; --accent: #ff8a3d; --line: #3a3e47; --ok: #4fd1a5; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font-family: system-ui, "Hiragino Sans", "Yu Gothic UI", sans-serif; font-size: 14px; }
+[hidden] { display: none !important; }
+header.top { display: flex; gap: 12px; align-items: center; padding: 12px 20px; border-bottom: 1px solid var(--line); }
+header.top h1 { margin: 0; font-size: 18px; } header.top .who { margin-left: auto; color: var(--muted); } header.top a { color: var(--fg); }
+main.page { max-width: 1100px; margin: 0 auto; padding: 16px 20px 40px; display: grid; gap: 16px; }
+section.box { background: var(--panel); border-radius: 10px; padding: 14px 16px; }
+section.box h2 { margin: 0 0 10px; font-size: 15px; } .muted { color: var(--muted); } .sub { display: block; font-size: 12px; color: var(--muted); }
+button, select, input, textarea { font: inherit; background: #2e323b; color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; }
+button { cursor: pointer; } button:hover { border-color: var(--accent); } button.primary { background: var(--accent); border-color: var(--accent); color: #1b1b1b; font-weight: 700; }
+a.btn { display: inline-block; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; color: var(--fg); text-decoration: none; background: #2e323b; } a.btn:hover { border-color: var(--accent); }
+.tools { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
+.tool { display: block; padding: 14px; border: 1px solid var(--line); border-radius: 10px; color: var(--fg); text-decoration: none; background: #1c1f25; }
+.tool:hover { border-color: var(--accent); } .tool b { display: block; font-size: 15px; margin-bottom: 4px; } .tool span { color: var(--muted); font-size: 13px; }
+.works { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
+.work { background: #1c1f25; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; display: flex; flex-direction: column; }
+.work .pic { aspect-ratio: 320 / 360; background: #000; display: flex; align-items: center; justify-content: center; cursor: pointer; }
+.work .pic img, .work .pic video { max-width: 100%; max-height: 100%; display: block; }
+.work .body { padding: 8px 10px; display: grid; gap: 6px; } .work .title { font-weight: 700; overflow-wrap: anywhere; }
+.work .ops { display: flex; flex-wrap: wrap; gap: 4px; } .work .ops button, .work .ops a { padding: 3px 8px; font-size: 13px; }
+.tag { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 8px; background: #2e323b; color: var(--muted); } .tag.on { background: var(--ok); color: #111; }
+.table { overflow-x: auto; } table { width: 100%; border-collapse: collapse; margin: 10px 0; } th, td { text-align: left; padding: 6px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+td.ops button { padding: 3px 7px; font-size: 13px; margin: 1px 0; } form.row { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; } form.row label { display: grid; gap: 4px; } form.row label.grow { flex: 1; min-width: 200px; }
+label.inline { display: flex; align-items: center; gap: 6px; }
+#status { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); background: #000; color: #fff; padding: 8px 14px; border-radius: 8px; max-width: 90vw; border: 1px solid var(--line); } #status:empty { display: none; }
+.note { white-space: pre-line; word-break: break-all; }

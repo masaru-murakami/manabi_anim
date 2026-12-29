@@ -1,2 +1,5 @@
 WebM/
 *.webm
+node_modules/
+data/
+anim.env

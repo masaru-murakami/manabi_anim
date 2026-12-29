@@ -56,6 +56,7 @@
   .toolbar { gap: 10px; margin-top: 10px; }
   .toolbar .group { display: flex; gap: 6px; align-items: center; padding: 4px 10px; background: #1b1d22; border-radius: 8px; }
   .stack { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+  .homeLink { color: var(--muted); font-size: 13px; }
   .wide { width: 100%; }
   .num { min-width: 2ch; text-align: right; color: var(--muted); }
   .badge.strong { color: var(--fg); background: #3a3e47; font-size: 13px; }
@@ -94,12 +95,15 @@
   .col { flex-direction: column; align-items: stretch; gap: 4px; font-size: 12px; color: var(--muted); }
   .col input { background: #2e323b; color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 7px 10px; font-size: 14px; }
   #uploadCard.attention { outline: 2px solid var(--accent); }
+  [hidden] { display: none !important; }
 </style>
 </head>
 <body>
 <header>
   <h1>2×4 お絵かきパラパラ</h1>
   <span class="sub">最大 5 ページ・40 コマ</span>
+<a id="homeNav" href="/" hidden style="margin-left:auto;float:right;color:inherit;font-size:13px">← マナビアニメのホーム</a>
+<script>fetch('/api/me').then(r => r.ok ? r.json() : null).then(me => { if (me && typeof me.admin === 'boolean') document.getElementById('homeNav').hidden = false; }).catch(() => {});</script>
 </header>
 <main>
   <!-- ===== 作画エリア ===== -->
@@ -169,6 +173,15 @@
       <button id="uploadBtn" class="wide" title="WebM を作って Google ドライブのフォルダにアップロード">☁ ドライブにアップロード</button>
     </div>
     <span class="status" id="uploadStatus"></span>
+    <div id="workBox" hidden>
+      <h2 style="margin-top:14px">☁ 作品</h2>
+      <div class="stack">
+        <label class="col">作品の名前 <input type="text" id="workTitle" maxlength="60" placeholder="無題"></label>
+      </div>
+      <div class="bar"><button id="workSaveBtn" class="primary wide" title="全ページの絵と背景を保存し、動画(WebM)も作って保存します。あとで続きから編集できます">☁ 作品を保存</button></div>
+      <div class="bar"><a href="/" class="homeLink">作品の一覧へ</a></div>
+      <span class="status" id="workStatus"></span>
+    </div>
   </section>
 
   <!-- ===== 機能パネル ===== -->
@@ -1227,6 +1240,82 @@ document.getElementById('uploadBtn').onclick = async () => {
   }
 };
 
+// ---------- 作品の保存と読み込み(マナビアニメのサーバーで開いたとき) ----------
+// ?work=<作品ID>[&owner=<利用者ID>][&copy=1] で開くと、その作品の続きを編集する(copy=1 は自分の作品として複製)
+const work = { id: null, owner: null, base: undefined };
+const workStatus = document.getElementById('workStatus');
+const ownerQ = () => (work.owner ? `owner=${encodeURIComponent(work.owner)}` : '');
+const loadImage = src => new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = () => rej(new Error('絵を読み込めません')); im.src = src; });
+const layerUsed = layer => cellsFilled(layer).some(Boolean);
+
+async function openWork(id, owner, copy) {
+  workStatus.textContent = '作品を読み込んでいます…';
+  const r = await fetch(`/api/works/${encodeURIComponent(id)}${owner ? `?owner=${encodeURIComponent(owner)}` : ''}`);
+  if (r.status === 401) { location.href = `/login.html?next=${encodeURIComponent(location.pathname + location.search)}`; return; }
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `作品を開けません（${r.status}）`);
+  const p = await r.json(), meta = await (await fetch('/api/works')).json().then(l => [...l.mine, ...l.others].find(w => w.id === id && (owner ? w.owner === owner : w.mine)));
+  const fresh = [];
+  for (const pg of p.pages.slice(0, MAX_PAGES)) {
+    const c = newPage();
+    if (pg.bg) c.bg.getContext('2d').drawImage(await loadImage(pg.bg), 0, 0, W, H);
+    if (pg.paint) c.getContext('2d').drawImage(await loadImage(pg.paint), 0, 0, W, H);
+    fresh.push(c);
+  }
+  pages.splice(0, pages.length, ...fresh);
+  fpsInput.value = p.fps; document.getElementById('pingpong').checked = Boolean(p.pingpong); document.getElementById('skipEmpty').checked = p.skipEmpty !== false;
+  active = 0; step = 0; current = 0; goPage(0);
+  document.getElementById('workTitle').value = (meta?.title ?? p.title ?? '') + (copy ? '（複製）' : '');
+  if (copy) { work.id = null; work.owner = null; work.base = undefined; history.replaceState(null, '', location.pathname); }
+  else { work.id = id; work.owner = owner || null; work.base = meta?.updatedAt; }
+  workStatus.textContent = copy ? '複製しました。保存すると、自分の新しい作品になります' : `「${document.getElementById('workTitle').value}」を開きました`;
+}
+
+/** 一覧に出す絵: 最初のコマ */
+function thumbOf(list) {
+  const t = document.createElement('canvas'); t.width = SW; t.height = SH;
+  const g = t.getContext('2d'), f = list[0] ?? 0, page = pages[Math.floor(f / N)], cell = f % N;
+  g.fillStyle = '#fff'; g.fillRect(0, 0, SW, SH);
+  g.drawImage(page.bg, cellX(cell), cellY(cell), SW, SH, 0, 0, SW, SH);
+  g.drawImage(page, cellX(cell), cellY(cell), SW, SH, 0, 0, SW, SH);
+  return t.toDataURL('image/png');
+}
+
+let savingWork = false;
+document.getElementById('workSaveBtn').onclick = async () => {
+  if (savingWork || recording) return;
+  const list = playlist(true);
+  if (!list.length) { workStatus.textContent = '描かれたコマがありません'; return; }
+  savingWork = true;
+  try {
+    workStatus.textContent = '作品をまとめています…';
+    const body = {
+      title: document.getElementById('workTitle').value, fps: getFps(), frames: list.length,
+      pingpong: document.getElementById('pingpong').checked, skipEmpty: document.getElementById('skipEmpty').checked,
+      pages: pages.map(c => ({ paint: layerUsed(c) ? c.toDataURL('image/png') : null, bg: layerUsed(c.bg) ? c.bg.toDataURL('image/webp', 0.9) : null })),
+      thumb: thumbOf(list),
+    };
+    const q = [ownerQ(), work.id ? `base=${work.base}` : ''].filter(Boolean).join('&');
+    workStatus.textContent = '保存しています…';
+    let r = await fetch(`/api/works/${work.id ?? 'new'}${q ? '?' + q : ''}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    if (r.status === 401) throw new Error('ログインの期限が切れました。別のタブでログインし直してから、もう一度保存してください');
+    let meta = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(meta.error || `保存できませんでした（${r.status}）`);
+    work.id = meta.id; work.base = meta.updatedAt;
+    if (!new URLSearchParams(location.search).get('work')) history.replaceState(null, '', `${location.pathname}?work=${meta.id}${work.owner ? `&${ownerQ()}` : ''}`);
+    workStatus.textContent = '動画（WebM）を作っています…';
+    const v = await makeWebm();
+    if (v) {
+      r = await fetch(`/api/works/${meta.id}/video${work.owner ? `?${ownerQ()}` : ''}`, { method: 'PUT', headers: { 'Content-Type': 'video/webm' }, body: v.blob });
+      if (!r.ok) throw new Error(`絵は保存しましたが、動画を保存できませんでした: ${(await r.json().catch(() => ({}))).error || r.status}`);
+    }
+    workStatus.textContent = `保存しました（${new Date().toLocaleTimeString()}）`;
+  } catch (err) {
+    workStatus.textContent = err.message;
+  } finally {
+    savingWork = false;
+  }
+};
+
 // ---------- キーボード ----------
 document.addEventListener('keydown', e => {
   if (e.target.tagName === 'INPUT' && e.target.type !== 'checkbox' && e.target.type !== 'range') return;
@@ -1250,6 +1339,13 @@ document.addEventListener('keydown', e => {
 pages.push(newPage());
 goPage(0);
 play();
+// サーバー(マナビアニメ)で開いたときだけ、作品の保存を出す。ファイルを直接開いたとき・お試し版では出さない
+fetch('/api/me').then(r => r.ok ? r.json() : null).then(async me => {
+  if (!me || typeof me.admin !== 'boolean') return;
+  document.getElementById('workBox').hidden = false;
+  const qs = new URLSearchParams(location.search), id = qs.get('work');
+  if (id) await openWork(id, qs.get('owner'), qs.get('copy') === '1');
+}).catch(err => { workStatus.textContent = err.message; });
 </script>
 </body>
 </html>

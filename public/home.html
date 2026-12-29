@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>マナビアニメ</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top"><h1>🎞️ マナビアニメ</h1><span class="who" id="who"></span><a href="/admin.html" id="adminLink" hidden>管理画面</a><button id="logout" hidden>ログアウト</button></header>
+<main class="page">
+  <section class="box">
+    <h2>つくる</h2>
+    <div class="tools">
+      <a class="tool" href="/paint.html"><b>✏️ お絵かきパラパラ</b><span>2×4 のシートに描いて再生。最大5ページ。作品として保存できます</span></a>
+      <a class="tool" href="/webcam.html"><b>📷 Webcam パラパラ</b><span>カメラ映像の一部を切り取って撮影し、パラパラ再生</span></a>
+      <a class="tool" href="/strips.html"><b>🎬 2×4分割パラパラ</b><span>カメラの画面を 2行×4列 に分けて 8 コマに</span></a>
+      <a class="tool" href="/tiles.html"><b>🧩 タイル再生</b><span>たくさんの作品(WebM)を並べて同時に再生</span></a>
+    </div>
+  </section>
+  <section class="box">
+    <h2>わたしの作品 <small class="muted" id="mineCount"></small></h2>
+    <p class="muted" id="mineEmpty" hidden>まだ作品はありません。「お絵かきパラパラ」で描いて「☁ 作品を保存」を押すと、ここに並びます。</p>
+    <div class="works" id="mine"></div>
+  </section>
+  <section class="box" id="othersBox" hidden>
+    <h2 id="othersTitle">みんなの作品</h2>
+    <p class="muted" id="othersNote"></p>
+    <div class="works" id="others"></div>
+  </section>
+</main>
+<div id="status" role="status"></div>
+<script type="module" src="/home.mjs"></script>
+</body>
+</html>

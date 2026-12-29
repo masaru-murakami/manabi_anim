@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>管理画面 - マナビアニメ</title>
+<link rel="stylesheet" href="/style.css">
+<style>
+  #allowScroll { overflow-y: auto; } #allowTable td:first-child { overflow-wrap: anywhere; min-width: 180px; }
+  td.who div { display: flex; gap: 4px; } td.who input { min-width: 0; padding: 3px 7px; font-size: 13px; } td.who .name { width: 8em; } td.who .memo { flex: 1; } td.who { min-width: 260px; width: 40%; }
+  td img { width: 54px; height: 60px; object-fit: contain; background: #000; border-radius: 4px; }
+</style>
+</head>
+<body>
+<header class="top"><h1>🎞️ マナビアニメ 管理画面</h1><a href="/" class="who">ホームへ</a></header>
+<main class="page">
+  <section class="box">
+    <h2>Google ログインの許可リスト <small id="allowCount" class="muted"></small></h2>
+    <p class="muted">ここに追加した Google アカウントは、ログインして使えます(管理者にはなりません)。一覧から外すと、すぐに使えなくなります(作品は残ります)。名前とメモは管理者の控えで、入力して欄を離れると保存します。</p>
+    <p id="allowLocal" class="muted" hidden><b>この画面は手元(ログインなし)で動いています。</b>許可リストと招待メールは公開版で使います。</p>
+    <p id="mailState" class="muted"></p>
+    <div class="table" id="allowScroll"><table id="allowTable" hidden><thead><tr><th>メールアドレス・追加日</th><th>名前・メモ</th><th>招待メール</th><th>操作</th></tr></thead><tbody id="allowRows"></tbody></table></div>
+    <p id="allowEmpty" class="muted" hidden>追加したアカウントはまだありません。</p>
+    <p id="allowFixed" class="muted"></p>
+    <form id="allowAdd" class="row">
+      <label class="grow">メールアドレス(複数は改行かカンマで区切る。一度に20件まで) <textarea id="allowEmails" rows="2" required placeholder="name@example.com"></textarea></label>
+      <label class="inline"><input id="allowSend" type="checkbox"> 招待メールを送る</label>
+      <button type="submit" class="primary">許可リストに追加</button>
+    </form>
+    <p id="allowNote" class="note" role="status"></p>
+  </section>
+  <section class="box">
+    <h2>招待コード(Google アカウントがない人向け)</h2>
+    <p class="muted">コードを渡すと、その人はコードと名前で最終日(日本時間)の終わりまで使えます。同じコードと同じ名前なら、同じ作品の続きになります。同じ名前の2人は作品が共有されるので、別の名前を使うよう伝えてください。コードを消すか期限が切れると、すぐに使えなくなります。</p>
+    <p id="local" class="muted" hidden><b>この画面は手元(ログインなし)で動いています。</b>招待コードでのログインは公開版で使います。</p>
+    <div class="table"><table id="table" hidden><thead><tr><th>コード</th><th>メモ</th><th>最終日</th><th>使った人</th><th>状態</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>
+    <p id="empty" class="muted" hidden>招待コードはまだありません。</p>
+    <form id="make" class="row">
+      <label class="grow">メモ(任意) <input id="memo" maxlength="80" placeholder="例: 体験授業"></label>
+      <label>最終日 <input id="until" type="date" required></label>
+      <label>人数の上限(任意) <input id="max" type="number" min="1" max="1000" placeholder="なし"></label>
+      <button type="submit" class="primary">コードを作る</button>
+    </form>
+    <p id="note" class="note" role="status"></p>
+  </section>
+  <section class="box">
+    <h2>作品 <small id="workCount" class="muted"></small></h2>
+    <p class="muted">全員の作品です。「全員に公開」にすると、ログインした全員のホームの「みんなの作品」とタイル再生に出ます(見ることと、複製して自分の作品にすることができます)。削除は元に戻せません。</p>
+    <div class="table"><table><thead><tr><th></th><th>作品・利用者</th><th>更新・容量</th><th>公開</th><th>操作</th></tr></thead><tbody id="works"></tbody></table></div>
+  </section>
+</main>
+<div id="status" role="status"></div>
+<script type="module" src="/admin.mjs"></script>
+</body>
+</html>

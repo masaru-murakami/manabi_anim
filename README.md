@@ -1,13 +1,39 @@
-# manabi_anim
+# manabi_anim（マナビアニメ）
 
-ブラウザだけで動くパラパラアニメ作成ツール集です。HTML ファイルを Chrome / Edge で開くだけで使えます（インストール不要）。
+ブラウザだけで動くパラパラアニメ作成ツール集です。
+
+- **マナビアニメ（本番）**: ログインと作品の保存つきのサーバー版（入口はマナビ apps のカード）
+  - 学校の Google アカウント、管理画面の許可リスト、招待コードでログイン（マナビ漫画と同じ仕組み）
+  - お絵かきパラパラの全ページ（絵と背景）と動画（WebM）を「作品」として保存し、続きから編集できる
+  - 管理者は全員の作品を見て、「全員に公開」にした作品は、ログインした全員の「みんなの作品」とタイル再生に出る
+- **お試し版**: ログインなし・保存なし。`trial` ブランチを GitHub Pages で公開。https://masaru-murakami.github.io/manabi_anim/paint.html
+
+## サーバー版の動かし方
+
+```bash
+npm install
+npm start        # http://localhost:8300 (手元ではログインなし・管理者扱い。作品は ./data)
+npm test
+```
+
+公開（Cloud Run、プロジェクト gamefes）: `bash deploy/deploy.sh`。作品・許可リスト・招待コードはバケット `anim-data-<番号>` に同期されます（`server/mirror.mjs`）。
+
+| 場所 | 内容 |
+|---|---|
+| `server/server.mjs` | 配信・ログイン・作品の API・管理者の API |
+| `server/works.mjs` | 作品の保存（`users/<利用者ID>/works/<作品ID>/`） |
+| `server/auth.mjs` ほか | ログイン・許可リスト・招待コード・招待メール・バケット同期（マナビ漫画から流用） |
+| `public/home.html` | ホーム（ツールの入口と作品の一覧） |
+| `public/admin.html` | 管理画面（許可リスト・招待コード・作品の公開と削除） |
+
+## ツール（`public/`）
 
 | ファイル | 内容 |
 |---|---|
-| [index.html](index.html) | Webcam 映像の一部をクロップして撮影し、パラパラ再生（8FPS）。サムネイルはドラッグ＆ドロップで並べ替え可能 |
-| [strips.html](strips.html) | Webcam の 16:9 画面を 2行×4列 に分割し、8 コマのパラパラとして再生 |
-| [paint.html](paint.html) | 2行×4列 のシートにお絵かきしてパラパラ再生。最大 5 ページ（40 コマ）、コマごとの背景画像・WebM 読込・Webcam 撮影（横4コマ同時撮影モード付き）・Google ドライブへのアップロードに対応 |
-| [tiles.html](tiles.html) | 書き出した複数の WebM をタイル状に並べて同時再生。Google ドライブのフォルダからの読み込み・自動更新に対応 |
+| [webcam.html](public/webcam.html) | Webcam 映像の一部をクロップして撮影し、パラパラ再生（8FPS）。サムネイルはドラッグ＆ドロップで並べ替え可能 |
+| [strips.html](public/strips.html) | Webcam の 16:9 画面を 2行×4列 に分割し、8 コマのパラパラとして再生 |
+| [paint.html](public/paint.html) | 2行×4列 のシートにお絵かきしてパラパラ再生。最大 5 ページ（40 コマ）、コマごとの背景画像・WebM 読込・Webcam 撮影（横4コマ同時撮影モード付き）・Google ドライブへのアップロードに対応 |
+| [tiles.html](public/tiles.html) | 書き出した複数の WebM をタイル状に並べて同時再生。Google ドライブのフォルダからの読み込み・自動更新に対応 |
 
 ## 共通の操作
 
