@@ -1,0 +1,111 @@
+// ログインと作品の保存・公開のテスト(Google のトークンは、同じ形の模擬トークンを手元の鍵で作る)
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { generateKeyPairSync, sign } from "node:crypto";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createApp } from "./server.mjs";
+import { resetCertCache } from "./googleAuth.mjs";
+import { cleanProject } from "./works.mjs";
+
+const dir = mkdtempSync(join(tmpdir(), "anim-test-"));
+const env = { NODE_ENV: "production", GOOGLE_CLIENT_ID: "client-1", LEARNING_TOKEN_SECRET: "s".repeat(40), LEARNING_ADMINS: "boss@example.com", LEARNING_ALLOWED_DOMAINS: "school.example", ANIM_DATA: join(dir, "data") };
+const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const jwk = { ...publicKey.export({ format: "jwk" }), kid: "k1" };
+const fetchFn = async () => new Response(JSON.stringify({ keys: [jwk] }), { headers: { "cache-control": "max-age=300" } });
+const token = (email) => {
+  const enc = (o) => Buffer.from(JSON.stringify(o)).toString("base64url"), now = Math.floor(Date.now() / 1000);
+  const head = `${enc({ alg: "RS256", kid: "k1" })}.${enc({ iss: "https://accounts.google.com", aud: "client-1", sub: email, email, email_verified: true, name: email.split("@")[0], iat: now, exp: now + 600 })}`;
+  return `${head}.${sign("RSA-SHA256", Buffer.from(head), privateKey).toString("base64url")}`;
+};
+const PNG1 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+const WEBM = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 1, 2, 3, 4]);
+const project = (title = "はしる犬") => ({ title, fps: 8, frames: 3, pingpong: false, skipEmpty: true, pages: [{ paint: PNG1, bg: null }], thumb: PNG1 });
+
+let server, base;
+before(async () => { resetCertCache(); server = createApp(env, { fetchFn }).listen(0); await new Promise((r) => server.once("listening", r)); base = `http://localhost:${server.address().port}`; });
+after(() => { server.close(); rmSync(dir, { recursive: true, force: true }); });
+
+async function login(email) {
+  const r = await fetch(`${base}/api/auth/google`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ credential: token(email) }) });
+  if (!r.ok) return { status: r.status };
+  const cookie = r.headers.get("set-cookie").split(";")[0];
+  return { status: r.status, call: (path, opts = {}) => fetch(base + path, { ...opts, redirect: "manual", headers: { cookie, ...(opts.headers ?? {}) } }) };
+}
+const json = (method, body) => ({ method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+
+test("ログインしないと、画面も API も使えない", async () => {
+  const page = await fetch(`${base}/paint.html`, { redirect: "manual" });
+  assert.equal(page.status, 302); assert.match(page.headers.get("location"), /^\/login\.html\?next=/);
+  assert.equal((await fetch(`${base}/api/works`)).status, 401);
+  assert.equal((await fetch(`${base}/login.html`)).status, 200);
+  assert.equal((await fetch(`${base}/api/health`)).status, 200);
+});
+
+test("許可されていない Google アカウントは入れない", async () => {
+  assert.equal((await login("someone@other.example")).status, 401);
+});
+
+test("作品の保存・一覧・続きの保存・動画・公開・削除", async () => {
+  const kid = await login("kid@school.example"), other = await login("other@school.example"), boss = await login("boss@example.com");
+  assert.equal((await kid.call("/")).status, 200);
+  // 保存(新規)
+  let r = await kid.call("/api/works/new", json("PUT", project()));
+  assert.equal(r.status, 200); const w = await r.json();
+  assert.match(w.id, /^w-/); assert.equal(w.title, "はしる犬"); assert.equal(w.mine, true); assert.equal(w.published, false);
+  // 版が違えば断る(別の画面での上書きを防ぐ)
+  assert.equal((await kid.call(`/api/works/${w.id}?base=1`, json("PUT", project()))).status, 409);
+  assert.equal((await kid.call(`/api/works/${w.id}`, json("PUT", project()))).status, 400);
+  r = await kid.call(`/api/works/${w.id}?base=${w.updatedAt}`, json("PUT", project("はしる犬2")));
+  assert.equal(r.status, 200); const w2 = await r.json(); assert.ok(w2.updatedAt > w.updatedAt); assert.equal(w2.id, w.id);
+  // 動画
+  assert.equal((await kid.call(`/api/works/${w.id}/video`, { method: "PUT", headers: { "content-type": "video/webm" }, body: Buffer.from("not a video") })).status, 400);
+  assert.equal((await kid.call(`/api/works/${w.id}/video`, { method: "PUT", headers: { "content-type": "video/webm" }, body: WEBM })).status, 200);
+  assert.deepEqual(Buffer.from(await (await kid.call(`/api/works/${w.id}/video`)).arrayBuffer()), WEBM);
+  assert.equal((await kid.call(`/api/works/${w.id}/thumb`)).status, 200);
+  const mine = await (await kid.call("/api/works")).json();
+  assert.equal(mine.mine.length, 1); assert.equal(mine.mine[0].video, true); assert.equal(mine.mine[0].title, "はしる犬2");
+  // ほかの人には見えない・変えられない
+  const owner = mine.mine[0].owner;
+  assert.deepEqual((await (await other.call("/api/works")).json()).others, []);
+  assert.equal((await other.call(`/api/works/${w.id}?owner=${owner}`)).status, 404);
+  assert.equal((await other.call(`/api/works/${w.id}?owner=${owner}&base=${w2.updatedAt}`, json("PUT", project("のっとり")))).status, 403);
+  assert.equal((await other.call(`/api/works/${w.id}?owner=${owner}`, { method: "DELETE" })).status, 403);
+  // 公開は管理者だけ
+  assert.equal((await kid.call(`/api/works/${w.id}`, json("PATCH", { published: true }))).status, 403);
+  const all = await (await boss.call("/api/works")).json();
+  assert.equal(all.others.length, 1); assert.equal(all.others[0].ownerName, "kid"); assert.equal(all.others[0].writable, true);
+  assert.equal((await boss.call(`/api/works/${w.id}?owner=${owner}`, json("PATCH", { published: true }))).status, 200);
+  // 公開されると、ほかの人も見られる(変えることはできない)
+  const seen = await (await other.call("/api/works")).json();
+  assert.equal(seen.others.length, 1); assert.equal(seen.others[0].writable, false);
+  assert.equal((await other.call(`/api/works/${w.id}?owner=${owner}`)).status, 200);
+  assert.equal((await other.call(`/api/works/${w.id}/video?owner=${owner}`)).status, 200);
+  // 管理画面
+  assert.equal((await kid.call("/admin.html")).status, 302);
+  assert.equal((await kid.call("/api/admin/works")).status, 403);
+  const list = await (await boss.call("/api/admin/works")).json();
+  assert.equal(list.length, 1); assert.ok(list[0].size > 0);
+  // 削除
+  assert.equal((await kid.call(`/api/works/${w.id}`, { method: "DELETE" })).status, 200);
+  assert.deepEqual((await (await kid.call("/api/works")).json()).mine, []);
+});
+
+test("招待コードで入った人も、自分の作品を保存できる", async () => {
+  const boss = await login("boss@example.com");
+  const { code } = await (await boss.call("/api/admin/invites", json("POST", { until: "2999-12-31" }))).json();
+  const r = await fetch(`${base}/api/auth/invite`, json("POST", { code, name: "たろう" }));
+  assert.equal(r.status, 200);
+  const cookie = r.headers.get("set-cookie").split(";")[0];
+  const saved = await fetch(`${base}/api/works/new`, { ...json("PUT", project("ゲスト")), headers: { cookie, "content-type": "application/json" } });
+  assert.equal(saved.status, 200);
+});
+
+test("作品の形を確かめる", () => {
+  assert.throws(() => cleanProject({ ...project(), fps: 0 }), /FPS/);
+  assert.throws(() => cleanProject({ ...project(), pages: [] }), /ページ/);
+  assert.throws(() => cleanProject({ ...project(), pages: Array(6).fill({}) }), /ページ/);
+  assert.throws(() => cleanProject({ ...project(), pages: [{ paint: "javascript:alert(1)" }] }), /絵/);
+  assert.equal(cleanProject({ ...project(), title: "  " }).title, "無題");
+});

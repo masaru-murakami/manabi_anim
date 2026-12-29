@@ -1,0 +1,16 @@
+{
+  "name": "manabi-anim",
+  "version": "0.1.0",
+  "description": "ブラウザだけで動くパラパラアニメ作成ツール集(ログインと作品の保存つきサーバー)",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node --env-file-if-exists=anim.env server/server.mjs",
+    "dev": "node --env-file-if-exists=anim.env --watch server/server.mjs",
+    "test": "node --test \"server/*.test.mjs\""
+  },
+  "dependencies": {
+    "express": "^4.21.2"
+  }
+}
