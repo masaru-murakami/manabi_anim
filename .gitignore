@@ -1,5 +1,6 @@
 WebM/
 *.webm
+*.vrm
 node_modules/
 data/
 anim.env

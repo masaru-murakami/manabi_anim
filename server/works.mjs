@@ -1,11 +1,12 @@
 // 作品: お絵かきパラパラ(paint.html)の全ページ(絵と背景)と、書き出した WebM 動画とサムネイル。
 // 置き場所は ANIM_DATA/users/<利用者ID>/works/<作品ID>/(手元のログインなしでは ANIM_DATA/works/<作品ID>/)
 //   meta.json    題名・速さ・コマ数・更新日時・全員に公開か
-//   project.json ページごとの絵と背景(画像の data URL)と再生の設定。続きから編集するときに読む
+//   project.json ページごとの絵・背景・3D(画像の data URL とポーズ)と再生の設定。続きから編集するときに読む
 //   video.webm   書き出した動画(一覧とタイル再生で使う)
 //   thumb.png    一覧に出す絵(1コマ目)
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { isModelId } from "./models.mjs";
 
 export const MAX_PAGES = 5;
 export const PROJECT_MAX = 28 * 1024 * 1024; // Cloud Run の1リクエストの上限(32MB)より少し小さく
@@ -19,6 +20,27 @@ const IMAGE = /^data:image\/(png|webp|jpeg);base64,[A-Za-z0-9+/=]+$/;
 const PNG = (b) => b.length > 8 && b.toString("latin1", 1, 4) === "PNG";
 const WEBM = (b) => b.length > 4 && b.readUInt32BE(0) === 0x1a45dfa3; // EBML
 
+const nums = (a, n) => Array.isArray(a) && a.length === n && a.every(Number.isFinite);
+const entries = (o, max) => (o && typeof o === "object" ? Object.entries(o).slice(0, max) : []);
+/** 3D ポーズ(1コマ分): null = なし / "tween" = 補間 / { b: 関節ごとの回転, hip, yaw, exp: 表情 } */
+function cleanPose(p) {
+  if (p == null || p === "tween") return p ?? null;
+  if (typeof p !== "object" || !nums(p.hip, 3) || !Number.isFinite(p.yaw)) throw fail("3D ポーズの形が違います");
+  return {
+    b: Object.fromEntries(entries(p.b, 60).filter(([k, v]) => /^[A-Za-z]{1,40}$/.test(k) && nums(v, 4))), hip: p.hip, yaw: p.yaw,
+    exp: Object.fromEntries(entries(p.exp, 200).filter(([k, v]) => k.length <= 100 && Number.isFinite(v))),
+  };
+}
+/** 3D のカメラ・光など(全コマ共通) */
+function cleanStage(s) {
+  if (!s || typeof s !== "object") return null;
+  return {
+    model: String(s.model ?? "").slice(0, 100), ...(isModelId(s.modelId) ? { modelId: s.modelId } : {}), loop: s.loop !== false, sway: s.sway !== false,
+    look: Object.fromEntries(["angle", "light", "amb", "fov"].filter((k) => Number.isFinite(s.look?.[k])).map((k) => [k, s.look[k]])),
+    cam: nums(s.cam?.pos, 3) && nums(s.cam?.target, 3) ? { pos: s.cam.pos, target: s.cam.target } : null,
+  };
+}
+
 /** 送られた作品を確かめて、保存する形にする。形が違えば例外 */
 export function cleanProject(body) {
   if (!body || typeof body !== "object") throw fail("作品の形が違います");
@@ -27,14 +49,19 @@ export function cleanProject(body) {
   if (!Number.isInteger(fps) || fps < 1 || fps > 60) throw fail("速さ(FPS)は 1〜60 です");
   if (!Array.isArray(body.pages) || !body.pages.length || body.pages.length > MAX_PAGES) throw fail(`ページは 1〜${MAX_PAGES} 枚です`);
   const pages = body.pages.map((p) => {
-    for (const k of ["paint", "bg"]) if (p?.[k] != null && !(typeof p[k] === "string" && IMAGE.test(p[k]))) throw fail("ページの絵の形が違います");
-    return { paint: p.paint ?? null, bg: p.bg ?? null };
+    for (const k of ["paint", "bg", "vrm"]) if (p?.[k] != null && !(typeof p[k] === "string" && IMAGE.test(p[k]))) throw fail("ページの絵の形が違います");
+    const page = { paint: p?.paint ?? null, bg: p?.bg ?? null };
+    if (p?.vrm && p.pose) { // 3D ポーズ: 描いた姿(画像)と、続きから直すためのポーズ
+      if (!Array.isArray(p.pose) || p.pose.length !== 8) throw fail("3D ポーズの形が違います");
+      Object.assign(page, { vrm: p.vrm, pose: p.pose.map(cleanPose) });
+    }
+    return page;
   });
   const frames = Number(body.frames);
   if (!Number.isInteger(frames) || frames < 0 || frames > MAX_PAGES * 8) throw fail("コマ数の形が違います");
   const thumb = typeof body.thumb === "string" && /^data:image\/png;base64,/.test(body.thumb) ? Buffer.from(body.thumb.slice(22), "base64") : null;
   if (thumb && (!PNG(thumb) || thumb.length > 2 * 1024 * 1024)) throw fail("サムネイルの形が違います");
-  return { title, fps, frames, pingpong: body.pingpong === true, skipEmpty: body.skipEmpty !== false, pages, thumb };
+  return { title, fps, frames, pingpong: body.pingpong === true, skipEmpty: body.skipEmpty !== false, pages, thumb, ...(pages.some((p) => p.pose) ? { stage: cleanStage(body.stage) } : {}) };
 }
 
 export function createWorks(dataDir) {
@@ -63,7 +90,7 @@ export function createWorks(dataDir) {
       const { thumb, ...project } = p, updatedAt = Math.max(now, (old?.updatedAt ?? 0) + 1);
       put(join(dir, "project.json"), JSON.stringify(project));
       if (thumb) put(join(dir, "thumb.png"), thumb);
-      const meta = { id, title: p.title, fps: p.fps, frames: p.frames, pages: p.pages.length, published: old?.published ?? false, video: old?.video ?? false, createdAt: old?.createdAt ?? now, updatedAt };
+      const meta = { id, title: p.title, fps: p.fps, frames: p.frames, pages: p.pages.length, published: old?.published ?? false, video: old?.video ?? false, createdAt: old?.createdAt ?? now, updatedAt, ...(p.stage?.modelId ? { model: p.stage.modelId } : {}) }; // model: 使っている 3D モデル(管理画面に出す)
       put(join(dir, "meta.json"), JSON.stringify(meta));
       return meta;
     },

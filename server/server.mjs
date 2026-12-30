@@ -1,6 +1,7 @@
 // マナビアニメ: パラパラアニメのツール(public/*.html)の配信 + ログイン + 作品の保存と管理(公開時)
 import express from "express";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAuth } from "./auth.mjs";
@@ -8,9 +9,12 @@ import { createInvites } from "./invites.mjs";
 import { createAllowlist, isEmail, normalizeEmail, parseEmails } from "./allowlist.mjs";
 import { createMailer, inviteText } from "./mail.mjs";
 import { startMirror } from "./mirror.mjs";
+import { createModels, isModelId, MODEL_MAX } from "./models.mjs";
 import { createWorks, isUserId, PROJECT_MAX, VIDEO_MAX } from "./works.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const CHUNK = 25 * 1024 * 1024, BIG = 30 * 1024 * 1024, MAX_BODY = 200 * 1024 * 1024; // 分割1つの上限・そのまま返せる応答・1回に送れる大きさ
+const PARTS_MAX = Math.ceil(MAX_BODY / (24 * 1024 * 1024)); // 画面は 24MB ずつに分けて送る
 const bad = (message, status = 400) => Object.assign(new Error(message), { status });
 
 export function createApp(env = process.env, { fetchFn = fetch, smtpConnect } = {}) {
@@ -18,6 +22,8 @@ export function createApp(env = process.env, { fetchFn = fetch, smtpConnect } = 
   mkdirSync(DATA, { recursive: true });
   const invites = createInvites(DATA), allowlist = createAllowlist(DATA), auth = createAuth(env, { fetchFn, invites, allowlist });
   const mailer = createMailer(env, { connect: smtpConnect }), works = createWorks(DATA);
+  const models = createModels(env.ANIM_ASSETS || DATA); // 3D モデル(公開時はバケットをマウントする)
+  const CHUNKS = join(env.ANIM_TMP || tmpdir(), "anim-chunks");
 
   const app = express();
   app.disable("x-powered-by");
@@ -116,6 +122,46 @@ export function createApp(env = process.env, { fetchFn = fetch, smtpConnect } = 
   });
   app.delete("/api/works/:id", (req, res) => { const t = writable(req); works.remove(t.uid, req.params.id); res.json({ ok: true }); });
 
+  // ---- 3D モデル(VRM。マナビ漫画の素材と同じ扱い) ----
+  const members = (req, _res, next) => next(req.user.guest ? bad("招待コードで入った人は、モデルを保存できません", 403) : undefined);
+  const tooBig = () => bad(`モデルは1ファイル ${MODEL_MAX / 1048576}MB までです`, 413);
+  // 大きい本文の分割送信(Cloud Run は1リクエスト約32MBまで): 先に PUT /api/chunks/<id>/<n> で送り、保存の API に ?upload=<id>&parts=<数> を付ける
+  const chunkDir = (u, id) => { if (!/^[a-z0-9]{8,32}$/.test(id)) throw bad("invalid upload id"); return join(CHUNKS, u.uid ?? "local", id); };
+  app.put("/api/chunks/:id/:n", members, express.raw({ type: "*/*", limit: CHUNK }), (req, res) => {
+    const n = Number(req.params.n), d = chunkDir(req.user, req.params.id), mine = dirname(d);
+    if (!Number.isInteger(n) || n < 0 || n >= PARTS_MAX || !Buffer.isBuffer(req.body)) throw bad("invalid chunk");
+    if (n === 0 && existsSync(mine)) for (const x of readdirSync(mine)) if (Date.now() - statSync(join(mine, x)).mtimeMs > 3600000) rmSync(join(mine, x), { recursive: true, force: true }); // 途中でやめた送信の残り
+    mkdirSync(d, { recursive: true }); writeFileSync(join(d, String(n)), req.body); res.json({ ok: true });
+  });
+  const joinChunks = (req, _res, next) => {
+    if (!req.query.upload) return next();
+    const d = chunkDir(req.user, String(req.query.upload)), parts = Number(req.query.parts);
+    try {
+      if (!Number.isInteger(parts) || parts < 1 || parts > PARTS_MAX) throw bad("invalid parts");
+      const files = Array.from({ length: parts }, (_, i) => join(d, String(i)));
+      if (!files.every((f) => existsSync(f))) throw bad("分割データが足りません");
+      const size = files.reduce((n, f) => n + statSync(f).size, 0);
+      if (size > (req.user.admin ? MAX_BODY : MODEL_MAX)) throw req.user.admin ? bad("ファイルが大きすぎます", 413) : tooBig();
+      req.body = Buffer.concat(files.map((f) => readFileSync(f))); req._body = true;
+    } finally { rmSync(d, { recursive: true, force: true }); }
+    next();
+  };
+  const modelBody = (req, res, next) => express.raw({ type: "*/*", limit: req.user.admin ? MAX_BODY : MODEL_MAX })(req, res, (e) => next(e?.status === 413 ? tooBig() : e));
+  app.get("/api/avatars", (req, res) => res.json(models.list(req.user)));
+  app.post("/api/avatars", members, joinChunks, modelBody, (req, res) => res.json(models.add(req.user, req.query.name, req.body)));
+  app.patch("/api/avatars/:id", express.json({ limit: "2kb" }), (req, res) => {
+    if (typeof req.body?.shared !== "boolean") throw bad("invalid request");
+    res.json(models.setShared(req.user, req.params.id, req.body.shared));
+  });
+  app.delete("/api/avatars/:id", (req, res) => { models.remove(req.user, req.params.id); res.json({ ok: true }); });
+  app.get("/avatar-files/:file", (req, res, next) => {
+    const id = req.params.file.replace(/\.vrm$/, ""); if (id === req.params.file || !isModelId(id)) throw bad("not found", 404);
+    const path = resolve(models.path(req.user, id));
+    res.set("Cache-Control", "private, no-cache").vary("Cookie").type("model/gltf-binary"); // 共有をやめたらすぐ使えなくなるよう、毎回確かめる
+    if (statSync(path).size <= BIG) return res.sendFile(path);
+    createReadStream(path).on("error", next).pipe(res); // 大きいファイルは長さを宣言せず流す(Cloud Run の応答上限を避ける)
+  });
+
   // ---- Google ログインの許可リストと招待メール(管理者) ----
   app.use("/api/admin", express.json({ limit: "100kb" }));
   const appUrl = (req) => `${(env.APP_URL || `${env.NODE_ENV === "production" ? "https" : req.protocol}://${req.get("host")}`).replace(/\/+$/, "")}/login.html`;
@@ -166,6 +212,13 @@ export function createApp(env = process.env, { fetchFn = fetch, smtpConnect } = 
     const me = req.user, list = me.uid ? works.all().map(({ owner, ...m }) => ({ ...row(m, owner, me), size: works.sizeOf(owner, m.id) })) : works.list(null).map((m) => ({ ...row(m, null, me), size: works.sizeOf(null, m.id) }));
     res.json(list);
   });
+  /** 管理画面のモデル一覧(使っている作品つき) */
+  app.get("/api/admin/assets", adminOnly, (_req, res) => {
+    const used = new Map();
+    for (const w of [...works.list(null).map((m) => ({ ...m, owner: null })), ...works.all()]) if (w.model) used.set(w.model, [...(used.get(w.model) ?? []), { title: w.title, ownerName: w.owner ? nameOf(w.owner) : "" }]);
+    res.json(models.admin().map((m) => ({ ...m, ownerName: m.owner ? nameOf(m.owner) : "", used: used.get(m.id) ?? [] })));
+  });
+  app.patch("/api/admin/assets/:id", adminOnly, (req, res) => { models.edit(req.params.id, req.body ?? {}); res.json({ ok: true }); });
 
   app.use((err, _req, res, _next) => res.status(err.status || (err.type === "entity.too.large" ? 413 : 500)).json({ error: err.type === "entity.too.large" ? "大きすぎて保存できません。ページか背景の画像を減らしてください" : err.message }));
   return app;

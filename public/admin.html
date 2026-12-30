@@ -8,6 +8,7 @@
 <style>
   #allowScroll { overflow-y: auto; } #allowTable td:first-child { overflow-wrap: anywhere; min-width: 180px; }
   td.who div { display: flex; gap: 4px; } td.who input { min-width: 0; padding: 3px 7px; font-size: 13px; } td.who .name { width: 8em; } td.who .memo { flex: 1; } td.who { min-width: 260px; width: 40%; }
+  .bar { display: flex; gap: 8px; } .bar input { flex: 1; min-width: 0; } #assets td { overflow-wrap: anywhere; } #assets td.ops { min-width: 150px; } #assets a.btn { padding: 3px 7px; font-size: 13px; }
   td img { width: 54px; height: 60px; object-fit: contain; background: #000; border-radius: 4px; }
 </style>
 </head>
@@ -47,6 +48,13 @@
     <h2>作品 <small id="workCount" class="muted"></small></h2>
     <p class="muted">全員の作品です。「全員に公開」にすると、ログインした全員のホームの「みんなの作品」とタイル再生に出ます(見ることと、複製して自分の作品にすることができます)。削除は元に戻せません。</p>
     <div class="table"><table><thead><tr><th></th><th>作品・利用者</th><th>更新・容量</th><th>公開</th><th>操作</th></tr></thead><tbody id="works"></tbody></table></div>
+  </section>
+  <section class="box">
+    <h2>3D モデル(VRM) <small id="assetCount" class="muted"></small></h2>
+    <p class="muted">3D ポーズで読み込まれたモデルです。「共有」をオフにすると、持ち主と管理者だけが使えます。共有をやめるか削除しても、作品の絵と動画はそのまま残りますが、そのモデルでポーズを直せなくなります。削除は元に戻せません。</p>
+    <div class="bar"><input id="assetFilter" type="search" placeholder="名前・持ち主で絞り込む" aria-label="モデルを絞り込む"><button id="assetReload" type="button">最新にする</button></div>
+    <div class="table"><table id="assetTable" hidden><thead><tr><th>名前・容量</th><th>持ち主・登録</th><th>使用中の作品</th><th>共有</th><th>操作</th></tr></thead><tbody id="assets"></tbody></table></div>
+    <p id="assetEmpty" class="muted" hidden>保存されたモデルはまだありません。</p>
   </section>
 </main>
 <div id="status" role="status"></div>
