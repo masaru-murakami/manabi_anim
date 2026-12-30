@@ -1,7 +1,7 @@
 // ログインと作品の保存・公開のテスト(Google のトークンは、同じ形の模擬トークンを手元の鍵で作る)
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -128,9 +128,12 @@ const vrm = (name = "a", pad = 0) => {
   head.write("glTF", 0, "latin1"); head.writeUInt32LE(2, 4); head.writeUInt32LE(20 + j.length + pad, 8); head.writeUInt32LE(j.length, 12); head.write("JSON", 16, "latin1");
   return Buffer.concat([head, j, Buffer.alloc(pad)]);
 };
+/** 許可リストに載せる(3D モデルを保存できるようにする) */
+const allow = async (...emails) => { const boss = await login("boss@example.com"); return (await boss.call("/api/admin/allowlist", json("POST", { emails: emails.join(",") }))).json(); };
 const upload = (body) => ({ method: "POST", headers: { "content-type": "application/octet-stream" }, body });
 
 test("3D モデル: 本人だけの非公開で保存し、共有・管理・削除ができる", async () => {
+  await allow("kid@school.example", "other@school.example");
   const kid = await login("kid@school.example"), other = await login("other@school.example"), boss = await login("boss@example.com");
   const list = async (who) => (await (await who.call("/api/avatars")).json()).map((m) => m.id);
   assert.equal((await fetch(`${base}/api/avatars`)).status, 401);
@@ -187,6 +190,7 @@ test("3D モデル: 招待コードの人は保存できず、共有されたも
 
 test("3D モデル: 分割して送れる。大きさの上限は、管理者にはかけない", async () => {
   const kid = await login("kid@school.example"), other = await login("other@school.example"), boss = await login("boss@example.com");
+  await allow("kid@school.example", "other@school.example");
   const sendParts = async (who, id, buf) => {
     const n = Math.ceil(buf.length / (24 * 1024 * 1024));
     for (let i = 0; i < n; i++) await who.call(`/api/chunks/${id}/${i}`, { ...upload(buf.subarray(i * 24 * 1024 * 1024, (i + 1) * 24 * 1024 * 1024)), method: "PUT" });
@@ -208,4 +212,52 @@ test("VRM かどうかを、中身で確かめる", () => {
   assert.equal(isVrm(Buffer.from("glTF")), false);
   const glb = vrm(); glb.write("XXXX_xxx", glb.indexOf("VRMC_vrm"), "latin1"); assert.equal(isVrm(glb), false); // VRM でない 3D データ
   const broken = vrm(); broken.writeUInt32LE(0xffffffff, 12); assert.equal(typeof isVrm(broken), "boolean");
+});
+
+test("3D モデル: 保存できるのは、許可リストに載せた人と管理者だけ", async () => {
+  const pupil = await login("pupil@school.example"), boss = await login("boss@example.com"), file = vrm("pupil");
+  const can = async (who) => (await (await who.call("/api/me")).json()).canSaveModel;
+  // 学校のドメインで入っただけの人: ログインと作品の保存はできるが、モデルは保存できない
+  assert.equal(await can(pupil), false); assert.equal(await can(boss), true);
+  let r = await pupil.call("/api/avatars?name=x", upload(file)); assert.equal(r.status, 403); assert.match((await r.json()).error, /許可リスト/);
+  assert.equal((await pupil.call("/api/chunks/aaaaaaaa77/0", { ...upload(file), method: "PUT" })).status, 403);
+  assert.equal((await pupil.call("/api/works/new", json("PUT", project()))).status, 200);
+  // 学校のアカウントも許可リストに載せられ、ログインし直さなくても保存できるようになる
+  assert.deepEqual((await allow("pupil@school.example")).added, ["pupil@school.example"]);
+  assert.equal(await can(pupil), true);
+  r = await pupil.call("/api/avatars?name=x", upload(file)); assert.equal(r.status, 200); const m = await r.json();
+  // 外すと保存できなくなる。ログインはでき、保存済みのモデルは使えて、自分で消せる
+  assert.equal((await (await boss.call("/api/admin/allowlist", json("DELETE", { email: "pupil@school.example" }))).json()).stillAllowed, true);
+  assert.equal(await can(pupil), false);
+  assert.equal((await pupil.call("/api/avatars?name=y", upload(vrm("y")))).status, 403);
+  assert.equal((await pupil.call(m.url)).status, 200);
+  assert.equal((await pupil.call(`/api/avatars/${m.id}`, { method: "DELETE" })).status, 200);
+  assert.deepEqual((await allow("boss@example.com")).added, []); // 管理者は、一覧に重ねて持たない
+});
+
+test("3D モデル: マナビ漫画と保存場所を共用できる", async () => {
+  await allow("kid@school.example");
+  const kid = await login("kid@school.example"), other = await login("other@school.example"), boss = await login("boss@example.com");
+  // 漫画が保存した形: ハッシュの記録がない VRM・VRM 以外の素材・デプロイ中のアプリ
+  const uid = (await (await boss.call("/api/works")).json()).others.find((w) => w.ownerName === "kid")?.owner ?? null, av = join(env.ANIM_ASSETS, "avatars"), app = join(env.ANIM_ASSETS, "apps", "a-0123456789abcdef");
+  assert.ok(uid);
+  writeFileSync(join(av, "u-manga001.vrm"), vrm("manga")); writeFileSync(join(av, "u-manga001.json"), JSON.stringify({ label: "漫画の先生", owner: uid, createdAt: 1, shared: false }));
+  writeFileSync(join(av, "u-sprite01.png"), "x"); writeFileSync(join(av, "u-sprite01.json"), JSON.stringify({ label: "絵", sprite: "png" }));
+  mkdirSync(app, { recursive: true }); writeFileSync(join(app, "app.json"), JSON.stringify({ title: "漫画アプリ", assets: ["u-manga001"] }));
+  const find = async (who, id) => (await (await who.call("/api/avatars")).json()).find((m) => m.id === id);
+  assert.deepEqual([(await find(kid, "u-manga001")).label, (await find(kid, "u-manga001")).mine], ["漫画の先生", true]);
+  assert.equal(await find(other, "u-manga001"), undefined); assert.equal(await find(boss, "u-sprite01"), undefined);
+  assert.equal((await (await kid.call("/api/avatars?name=x", upload(vrm("manga")))).json()).id, "u-manga001"); // 漫画で読み込んだものと同じなら増やさない
+  // デプロイ中のアプリが使うモデルは、公開をやめるまで消せない
+  const r = await kid.call("/api/avatars/u-manga001", { method: "DELETE" }); assert.equal(r.status, 409); assert.match((await r.json()).error, /漫画アプリ/);
+  assert.equal((await other.call("/api/avatars/u-manga001", { method: "DELETE" })).status, 404); // 権限がない人には、使っているアプリを教えない
+  assert.deepEqual((await (await boss.call("/api/admin/assets")).json()).find((a) => a.id === "u-manga001").apps, ["漫画アプリ"]);
+  rmSync(app, { recursive: true }); assert.equal((await kid.call("/api/avatars/u-manga001", { method: "DELETE" })).status, 200);
+});
+
+test("3D モデル: 手元にある大きいモデルは送り直さない", async () => {
+  const boss = await login("boss@example.com"), id = "u-bigfile1";
+  writeFileSync(join(env.ANIM_ASSETS, "avatars", `${id}.vrm`), vrm("etag", 31 * 1024 * 1024));
+  const r = await boss.call(`/avatar-files/${id}.vrm`), etag = r.headers.get("etag"); await r.arrayBuffer(); assert.ok(etag);
+  const again = await boss.call(`/avatar-files/${id}.vrm`, { headers: { "if-none-match": etag, "cache-control": "max-age=0" } }); assert.equal(again.status, 304);
 });

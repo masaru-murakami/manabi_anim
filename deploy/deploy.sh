@@ -7,6 +7,8 @@
 # ログインできるのは、管理者・学校のドメイン(LEARNING_ALLOWED_DOMAINS。無ければ manabi-avatar と同じ)・管理画面の許可リスト・招待コード。
 # 作品・許可リスト・招待コードは Cloud Storage のバケット(anim-data-<番号>)に同期する。
 # 3D モデル(VRM)は別のバケット(anim-assets-<番号>)に置き、/mnt/assets にマウントする(マナビ漫画と同じ)。
+#   漫画とモデルを共用するときは、最初の公開で漫画のモデル用バケットを指定する: ASSET_BUCKET=<漫画のバケット> bash deploy/deploy.sh
+#   (漫画が別のプロジェクトにあるときは、そのバケットの権限を、漫画側の管理者が付ける。足りなければ手順を表示して止まる)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 PROJECT=${PROJECT:-gamefes} REGION=${REGION:-asia-northeast1} SERVICE=${SERVICE:-manabi-anim} FROM=${FROM:-manabi-manzai}
@@ -22,7 +24,12 @@ DOMAINS=${LEARNING_ALLOWED_DOMAINS:-$(envof "$SERVICE" LEARNING_ALLOWED_DOMAINS)
 [ -n "$DOMAINS" ] || die "学校のドメイン(LEARNING_ALLOWED_DOMAINS)が見つかりません"
 
 SA_NAME=anim-run SA=anim-run@$PROJECT.iam.gserviceaccount.com SECRET=anim-session-secret
-NUM=$(gcloud projects describe "$PROJECT" --format='value(projectNumber)') BUCKET=${BUCKET:-anim-data-$NUM} ASSET_BUCKET=${ASSET_BUCKET:-anim-assets-$NUM}
+NUM=$(gcloud projects describe "$PROJECT" --format='value(projectNumber)') BUCKET=${BUCKET:-anim-data-$NUM}
+# モデルのバケット: マウント済みならそれを使い続ける
+MOUNTED=$(gcloud run services describe "$SERVICE" --project "$PROJECT" --region "$REGION" --format=json 2>/dev/null |
+  python3 -c 'import json,sys;print(next((v["csi"]["volumeAttributes"]["bucketName"] for v in json.load(sys.stdin)["spec"]["template"]["spec"].get("volumes",[]) if v.get("name")=="assets"),""))' 2>/dev/null || true)
+OWN_ASSETS=anim-assets-$NUM ASSET_BUCKET=${ASSET_BUCKET:-${MOUNTED:-anim-assets-$NUM}}
+[ -z "$MOUNTED" ] || [ "$MOUNTED" = "$ASSET_BUCKET" ] || die "モデルのバケットは $MOUNTED をマウント済みです。変えるときは、モデルを移してから、Cloud Run の画面でボリューム assets を外してください"
 echo "プロジェクト: $PROJECT / サービス: $SERVICE ($REGION)"
 echo "管理者: $(echo "$ADMINS" | tr ',' '\n' | wc -l | tr -d ' ') 人 / 学校のドメイン: $DOMAINS / 保存バケット: $BUCKET / モデル: $ASSET_BUCKET"
 
@@ -35,13 +42,17 @@ if ! gcloud secrets describe "$SECRET" --project "$PROJECT" >/dev/null 2>&1; the
 fi
 gcloud secrets add-iam-policy-binding "$SECRET" --project "$PROJECT" --member "serviceAccount:$SA" --role roles/secretmanager.secretAccessor >/dev/null
 # 作品と 3D モデルの保存先(外から直接は見えないバケット)
-for B in "$BUCKET" "$ASSET_BUCKET"; do
-  gcloud storage buckets describe "gs://$B" >/dev/null 2>&1 || gcloud storage buckets create "gs://$B" --project "$PROJECT" --location "$REGION" --uniform-bucket-level-access --public-access-prevention
-  gcloud storage buckets add-iam-policy-binding "gs://$B" --member "serviceAccount:$SA" --role roles/storage.objectAdmin >/dev/null
-done
+make_bucket() {
+  gcloud storage buckets describe "gs://$1" >/dev/null 2>&1 || gcloud storage buckets create "gs://$1" --project "$PROJECT" --location "$REGION" --uniform-bucket-level-access --public-access-prevention
+  gcloud storage buckets add-iam-policy-binding "gs://$1" --member "serviceAccount:$SA" --role roles/storage.objectAdmin >/dev/null
+}
+make_bucket "$BUCKET"
+if [ "$ASSET_BUCKET" = "$OWN_ASSETS" ]; then make_bucket "$ASSET_BUCKET"
+elif [ -z "$MOUNTED" ] && [ -z "${ASSET_GRANTED:-}" ]; then # 漫画と共用するバケット。無いときに作ってしまわない
+  gcloud storage buckets add-iam-policy-binding "gs://$ASSET_BUCKET" --member "serviceAccount:$SA" --role roles/storage.objectAdmin >/dev/null || die "gs://$ASSET_BUCKET を使う権限を付けられません。漫画のプロジェクトの管理者が、次を実行してから、ASSET_GRANTED=1 も付けて、もう一度実行してください:
+  gcloud storage buckets add-iam-policy-binding gs://$ASSET_BUCKET --member serviceAccount:$SA --role roles/storage.objectAdmin"
+fi
 # モデルのバケットのマウントは、まだ付いていないときだけ足す
-MOUNTED=$(gcloud run services describe "$SERVICE" --project "$PROJECT" --region "$REGION" --format=json 2>/dev/null |
-  python3 -c 'import json,sys;print("yes" if any(v.get("name")=="assets" for v in json.load(sys.stdin)["spec"]["template"]["spec"].get("volumes",[])) else "")' 2>/dev/null || true)
 MOUNT=(--execution-environment gen2)
 [ -n "$MOUNTED" ] || MOUNT+=(--add-volume "name=assets,type=cloud-storage,bucket=$ASSET_BUCKET,mount-options=uid=1000;gid=1000" --add-volume-mount "volume=assets,mount-path=/mnt/assets")
 

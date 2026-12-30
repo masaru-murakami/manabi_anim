@@ -33,11 +33,13 @@ export function createAuth(env = process.env, { fetchFn = fetch, invites, allowl
     fixed: { admins, emails, domains, has: fixed },
     /** リクエストの利用者。認証なし(手元)は管理者扱いの1人。未ログインは null */
     userOf(req) {
-      if (!enabled) return { uid: null, name: null, admin: true, guest: false };
+      if (!enabled) return { uid: null, name: null, admin: true, guest: false, canSaveModel: true };
       const raw = String(req.headers.cookie ?? "").split(/;\s*/).find((x) => x.startsWith(COOKIE + "="))?.slice(COOKIE.length + 1);
       const c = read(raw); const guest = c?.uid.startsWith("i-");
+      // canSaveModel: 3D モデルをサーバーに保存できる人。管理者と、許可リスト(管理画面か LEARNING_ALLOWED_EMAILS)に個別に載せた人だけ。学校のドメインで入った人・招待コードの人は含まない
+      const canSaveModel = Boolean(c) && !guest && (admins.includes(c.email) || emails.includes(c.email) || Boolean(allowlist?.has(c.email)));
       // school: 環境変数で許可したドメインのアカウント(許可リストに個別に載せた人・招待コードの人は含まない)
-      return c ? { uid: c.uid, name: c.name ?? null, admin: !guest && admins.includes(c.email), guest, school: !guest && domains.includes(String(c.email ?? "").split("@")[1] ?? "") } : null;
+      return c ? { uid: c.uid, name: c.name ?? null, admin: !guest && admins.includes(c.email), guest, canSaveModel, school: !guest && domains.includes(String(c.email ?? "").split("@")[1] ?? "") } : null;
     },
     async login(credential) { // GoogleのIDトークン → Set-Cookie の値
       const who = await verifyGoogleIdToken(credential, { clientId, domains, emails: [...emails, ...admins, ...(allowlist?.emails() ?? [])], fetchFn });
