@@ -1,4 +1,4 @@
-// 管理画面: Google ログインの許可リストと招待メール(server/allowlist.mjs・mail.mjs)、招待コード(server/invites.mjs)、作品の一覧。
+// 管理画面: Google ログインの許可リストと招待メール(server/allowlist.mjs・mail.mjs)、招待コード(server/invites.mjs)、作品と 3D モデルの一覧。
 // (マナビ漫画の public/admin.mjs から流用)サーバーから来た文字は、すべて textContent で表示する
 const send = (url, opts) => fetch(url, opts).then((r) => { if (r.status === 401) location.href = "/login.html"; return r; });
 const $ = (id) => document.getElementById(id);
@@ -132,5 +132,34 @@ async function loadWorks() {
   }));
 }
 
+// ---- 3D モデル ----
+let assets = [];
+function showAssets() {
+  const word = $("assetFilter").value.trim().toLowerCase(), list = assets.filter((a) => `${a.label} ${a.ownerName}`.toLowerCase().includes(word));
+  $("assetCount").textContent = `${list.length} / ${assets.length}件・合計 ${assets.length ? size(assets.reduce((n, a) => n + a.size, 0)) : "0 KB"}`;
+  $("assetTable").hidden = !assets.length; $("assetEmpty").hidden = Boolean(assets.length);
+  $("assets").replaceChildren(...list.map((a) => {
+    const url = `/api/admin/assets/${a.id}`, titles = a.used.map((u) => (u.ownerName ? `${u.ownerName}：${u.title}` : u.title));
+    /** 操作して一覧を読み直す。失敗は知らせる(チェックの表示も、読み直しで元に戻る) */
+    const run = async (job, done) => { try { await job(); toast(done); } catch (e) { toast(e.message); } await loadAssets(); };
+    const share = Object.assign(document.createElement("input"), { type: "checkbox", checked: a.shared, title: "オンは全員が使えます", onchange: () => {
+      if (!share.checked && titles.length && !confirm(`「${a.label}」の共有をやめます。持ち主と管理者以外は、このモデルでポーズを直せなくなります。`)) { share.checked = true; return; }
+      run(() => api(url, json("PATCH", { shared: share.checked })), share.checked ? `「${a.label}」を共有しました` : `「${a.label}」の共有をやめました`);
+    } });
+    share.setAttribute("aria-label", `${a.label} を共有`);
+    const rename = button("名前", () => { const label = prompt("新しい名前(40文字まで)", a.label); if (label?.trim()) run(() => api(url, json("PATCH", { label })), "名前を変えました"); });
+    const remove = button("削除", () => {
+      const warn = titles.length ? `\n使っている作品(${titles.length}件): ${titles.slice(0, 5).join("、")}${titles.length > 5 ? " ほか" : ""}` : "";
+      if (confirm(`モデル「${a.label}」を削除します。元に戻せません。${warn}`)) run(() => api(`/api/avatars/${a.id}`, { method: "DELETE" }), `「${a.label}」を削除しました`);
+    });
+    const down = Object.assign(el("a", "保存"), { className: "btn", href: a.url, download: `${a.label}.vrm` });
+    return el("tr", el("td", a.label, sub(size(a.size))), el("td", a.owner ? a.ownerName : "(手元)", sub(day(a.createdAt))),
+      el("td", titles.length ? el("details", el("summary", `${titles.length}件`), ...titles.map(sub)) : "なし"), el("td", share), cell("ops", rename, " ", down, " ", remove));
+  }));
+}
+async function loadAssets() { try { assets = await api("/api/admin/assets"); showAssets(); } catch (e) { toast(e.message); } }
+$("assetFilter").oninput = showAssets; $("assetReload").onclick = loadAssets;
+
 loadAllow();
 loadWorks();
+loadAssets();

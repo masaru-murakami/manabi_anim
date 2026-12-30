@@ -190,6 +190,14 @@
         <details open>
           <summary>モデル・コマ</summary>
           <div class="bar"><button id="poseOpen">VRM を開く</button><span class="label" id="poseModel"></span></div>
+          <div id="poseServer" hidden>
+            <label style="margin-top:8px">保存したモデル <select id="poseLib" style="max-width:100%"></select></label>
+            <div class="bar" id="poseLibOps">
+              <label id="poseShareRow" title="オフは、読み込んだ本人と管理者だけが使えます"><input type="checkbox" id="poseShare"> 全員に共有する</label>
+              <button id="poseLibDel" class="danger">サーバーから削除</button>
+            </div>
+            <span class="status" id="poseLibStatus" role="status"></span>
+          </div>
           <div class="bar">
             <label><input type="checkbox" id="poseHere"> このコマに 3D を出す</label>
             <span class="badge" id="poseKeyState"></span>
@@ -1492,6 +1500,7 @@ document.getElementById('workSaveBtn').onclick = async () => {
   try {
     workStatus.textContent = '作品をまとめています…';
     pose3d?.bake();
+    await pose3d?.modelSaved();          // モデルの保存が終わるのを待ち、作品と結び付ける
     const with3d = pages.some(c => c.pose.some(Boolean));
     const body = {
       title: document.getElementById('workTitle').value, fps: getFps(), frames: list.length,
@@ -1552,6 +1561,7 @@ play();
 fetch('/api/me').then(r => r.ok ? r.json() : null).then(async me => {
   if (!me || typeof me.admin !== 'boolean') return;
   document.getElementById('workBox').hidden = false;
+  pose3d?.useServer(me);
   const qs = new URLSearchParams(location.search), id = qs.get('work');
   if (id) await openWork(id, qs.get('owner'), qs.get('copy') === '1');
 }).catch(err => { workStatus.textContent = err.message; });
@@ -1584,6 +1594,7 @@ let on = false;                          // 3D ポーズモードか
 let live = null;                         // 今モデルに当てているポーズ（向きと表情の保持用）
 let selected = null, drag = null, clip = null, camMoving = false;
 let swayStale = false;                   // 揺れを含めた描き直しが必要か
+let modelId = null;                      // サーバーに保存したモデルの ID（サーバー版だけ）
 let modelName = '', savedCam = null;     // 開いたモデル（または保存データのモデル）の名前 / 読み込んだカメラ
 const look = { angle: 30, light: 100, amb: 30, fov: 20 };
 
@@ -2112,7 +2123,7 @@ function syncUi() {
   $('poseDelKey').disabled = !vrm || !isKey(p) || cells3d().filter(g => isKey(poseCell(g))).length < 2;
   $('posePaste').disabled = !clip || !vrm;
   $('poseMsg').style.display = modelHere() ? 'none' : '';
-  $('poseMsgText').textContent = loading ? '読み込み中…' : !vrm ? (p ? `ポーズを直すには、VRM${modelName ? `「${modelName}」` : ''}を開いてください` : 'VRM ファイルをここにドロップ') : 'このコマには 3D がありません';
+  $('poseMsgText').textContent = loading ? '読み込み中…' : !vrm ? (p ? `ポーズを直すには、VRM${modelName ? `「${modelName}」` : ''}を開いてください` : `VRM ファイルをここにドロップ${library.length ? '（「保存したモデル」からも選べます）' : ''}`) : 'このコマには 3D がありません';
   $('poseMsgBtn').textContent = !vrm ? 'VRM を開く' : 'このコマに 3D を出す';
   $('poseMsgBtn').disabled = loading;
   if (vrm) { uiSync.forEach(f => f()); expSync.forEach(f => f()); }
@@ -2143,7 +2154,7 @@ async function setMode(m) {
   cellChanged();
   lastT = performance.now();
   requestAnimationFrame(frame);
-  await loadLibs();
+  if (await loadLibs()) openSavedModel();
 }
 $('modeDraw').onclick = () => setMode('draw');
 $('modePose').onclick = () => setMode('pose');
@@ -2204,12 +2215,18 @@ async function initLibs() {
 
 // ---------- VRM 読込 ----------
 let loading = false;
-async function loadVrm(file) {
-  if (!file || loading) return;
+// saved: サーバーに保存してあるモデル（{ id, label, url }）を開くとき
+async function loadVrm(file, saved) {
+  if (!(file || saved) || loading) return;
   loading = true; syncUi();
   try {
     if (!await loadLibs()) return;
     status('');
+    if (saved) {
+      const r = await fetch(saved.url);
+      if (!r.ok) throw new Error(r.status === 404 ? 'モデルが削除されたか、共有が終わっています' : `エラー ${r.status}`);
+      file = new File([await r.blob()], saved.label);
+    }
     const gltf = await loader.parseAsync(await file.arrayBuffer(), '');
     const next = gltf.userData.vrm;
     if (!next?.humanoid) throw new Error('VRM の情報が見つかりません');
@@ -2240,14 +2257,106 @@ async function loadVrm(file) {
     }
     if (first && !camLoaded) frameCamera('body', 0);
     invalidateAll();
+    modelId = saved?.id ?? null;
+    if (!saved) saving = saveModel(file, vrm);
   } catch (err) {
     console.error(err);
     status('VRM を読み込めませんでした: ' + err.message);
   } finally {
     loading = false;
+    syncLib();
     cellChanged();
   }
 }
+
+// ---------- モデルの保存（サーバー版。管理のしかたはマナビ漫画の素材と同じ） ----------
+const CHUNK = 24 * 1024 * 1024, MODEL_MAX = 50 * 1024 * 1024, SEND_MAX = 200 * 1024 * 1024;   // server.mjs・models.mjs と同じ
+let server = null, library = [], libReady = false, saving = null;   // ログイン中の人 / 使えるモデル / 一覧が届いたか / 保存中の処理
+const libStatus = t => { $('poseLibStatus').textContent = t; };
+async function call(url, opts) {
+  const r = await fetch(url, opts), j = await r.json().catch(() => ({}));
+  if (r.status === 401) throw new Error('ログインの期限が切れました。別のタブでログインし直してください');
+  if (!r.ok) throw new Error(j.error || `エラー ${r.status}`);
+  return j;
+}
+function syncLib() {
+  if (!server) return;
+  const groups = [['自分のモデル', m => m.mine], ['みんなのモデル', m => !m.mine && m.shared], ['ほかの人のモデル（管理者）', m => !m.mine && !m.shared]];
+  $('poseLib').replaceChildren(new Option(library.length ? '選んで開く…' : 'まだありません', ''), ...groups.flatMap(([name, test]) => {
+    const list = library.filter(test);
+    if (!list.length) return [];
+    const g = Object.assign(document.createElement('optgroup'), { label: name });
+    g.append(...list.map(m => new Option(m.label, m.id)));
+    return [g];
+  }));
+  const m = library.find(x => x.id === modelId);
+  $('poseLib').value = m?.id ?? '';
+  $('poseLib').disabled = loading || !library.length;
+  $('poseLibOps').hidden = !m?.manage;
+  $('poseShareRow').hidden = !m?.canShare;
+  $('poseShare').checked = !!m?.shared;
+}
+const loadLibrary = async () => { library = await call('/api/avatars'); libReady = true; syncLib(); };
+// 開いた VRM をサーバーに保存する。保存できなくても、この画面ではそのまま使える
+async function saveModel(file, model) {
+  if (!server) return;
+  if (server.guest) { libStatus('招待コードで入った人は、モデルを保存できません（この画面では使えます）'); return; }
+  const max = server.admin ? SEND_MAX : MODEL_MAX;
+  if (file.size > max) { libStatus(`保存できるのは 1 ファイル ${max / 1048576}MB までです（この画面では使えます）`); return; }
+  try {
+    libStatus('モデルをサーバーに保存しています…');
+    let q = `name=${encodeURIComponent(modelName.slice(0, 40))}`, body = file;
+    if (file.size > CHUNK) {               // 公開サーバーは 1 回約 32MB までなので、分けて送る
+      const id = Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, '0')).join(''), parts = Math.ceil(file.size / CHUNK);
+      for (let i = 0; i < parts; i++) await call(`/api/chunks/${id}/${i}`, { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: file.slice(i * CHUNK, (i + 1) * CHUNK) });
+      q += `&upload=${id}&parts=${parts}`;
+      body = undefined;
+    }
+    const m = await call(`/api/avatars?${q}`, { method: 'POST', ...(body ? { headers: { 'Content-Type': 'application/octet-stream' }, body } : {}) });
+    if (vrm === model) modelId = m.id;     // 保存中に別のモデルを開いていたら、結び付けない
+    library = [m, ...library.filter(x => x.id !== m.id)];
+    libStatus(m.canShare && !m.shared ? '保存しました（使えるのは自分と管理者だけです）' : '保存しました');
+  } catch (err) {
+    libStatus('モデルを保存できませんでした: ' + err.message);
+  }
+  syncLib();
+}
+// 作品と結び付いたモデルを、3D ポーズを開いたときに読み込む（重いので、それまでは読み込まない）
+function openSavedModel() {
+  if (!on || vrm || !libReady || !modelId || !THREE) return;
+  const m = library.find(x => x.id === modelId);
+  if (m) loadVrm(null, m);
+  else libStatus('この作品のモデルは使えません（共有されていないか、削除されています）');   // 結び付きは残す（また共有されたら使える）
+}
+async function useServer(me) {
+  server = me;
+  $('poseServer').hidden = false;
+  syncLib();
+  try { await loadLibrary(); openSavedModel(); } catch (err) { libStatus('保存したモデルの一覧を読み込めませんでした: ' + err.message); }
+}
+$('poseLib').onchange = () => { const m = library.find(x => x.id === $('poseLib').value); if (m) { libStatus(''); loadVrm(null, m); } else syncLib(); };
+$('poseShare').onchange = async () => {
+  const m = library.find(x => x.id === modelId), shared = $('poseShare').checked;
+  if (!m) return;
+  if (!shared && !confirm(`「${m.label}」の共有をやめます。\nほかの人は、このモデルでポーズを直せなくなります。`)) { syncLib(); return; }
+  try {
+    Object.assign(m, await call(`/api/avatars/${m.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ shared }) }));
+    libStatus(shared ? '全員が使えるようにしました' : '共有をやめました');
+  } catch (err) { libStatus(err.message); }
+  syncLib();
+};
+$('poseLibDel').onclick = async () => {
+  const m = library.find(x => x.id === modelId);
+  if (!m || !confirm(`「${m.label}」をサーバーから削除します。元に戻せません。\n作品の絵はそのまま残りますが、このモデルを使う作品のポーズを直すには、VRM を開き直す必要があります。`)) return;
+  try {
+    await call(`/api/avatars/${m.id}`, { method: 'DELETE' });
+    library = library.filter(x => x !== m);
+    modelId = null;
+    libStatus('サーバーから削除しました（この画面を閉じるまでは使えます）');
+  } catch (err) { libStatus(err.message); }
+  syncLib();
+};
+
 const openVrm = () => $('poseVrm').click();
 $('poseOpen').onclick = openVrm;
 $('poseVrm').onchange = () => { loadVrm($('poseVrm').files[0]); $('poseVrm').value = ''; };
@@ -2387,7 +2496,7 @@ function applyCam() {
   camLoaded = true;
 }
 const getStage = () => ({
-  model: modelName, loop: loopOn(), sway: $('poseSway').checked, look: { ...look },
+  model: modelName, ...(modelId ? { modelId } : {}), loop: loopOn(), sway: $('poseSway').checked, look: { ...look },
   cam: camera ? { pos: camera.position.toArray(), target: orbit.target.toArray() } : savedCam,
 });
 function setStage(d) {
@@ -2395,13 +2504,13 @@ function setStage(d) {
   $('poseSway').checked = d.sway !== false;
   for (const [k, lo, hi] of [['angle', -180, 180], ['light', 0, 200], ['amb', 0, 100], ['fov', 5, 70]]) if (Number.isFinite(d.look?.[k])) look[k] = clamp(d.look[k], lo, hi);
   if (nums(d.cam?.pos, 3) && nums(d.cam?.target, 3)) savedCam = { pos: d.cam.pos, target: d.cam.target };
-  if (!vrm && typeof d.model === 'string') modelName = d.model.slice(0, 100);
+  if (!vrm && typeof d.model === 'string') { modelName = d.model.slice(0, 100); modelId = typeof d.modelId === 'string' ? d.modelId : null; }
   if (sun) applyLight();
   applyCam();
 }
 $('poseSave').onclick = () => {
   if (!cells3d().length) { status('保存するポーズがありません'); return; }
-  const d = { app: 'manabi-pose', version: 1, ...getStage(), poses: pages.flatMap(pg => pg.pose) };
+  const d = { app: 'manabi-pose', version: 1, ...getStage(), modelId: undefined, poses: pages.flatMap(pg => pg.pose) };
   download(new Blob([JSON.stringify(d)], { type: 'application/json' }), 'pose.json');
 };
 const nums = (a, n) => Array.isArray(a) && a.length === n && a.every(Number.isFinite);
@@ -2438,7 +2547,8 @@ $('poseFile').onchange = async () => {
 
 // ---------- 絵を描く側から呼ばれるもの ----------
 pose3d = {
-  cellChanged, bake, fixKeys, invalidateAll, getStage, setStage,
+  cellChanged, bake, fixKeys, invalidateAll, getStage, setStage, useServer,
+  modelSaved: () => saving,
   cleanPoses: list => Array.from({ length: N }, (_, i) => cleanPose(Array.isArray(list) ? list[i] : null)),
   poseAt: g => (THREE || isKey(poseCell(g)) ? poseAt(g) : null),   // 補間にはライブラリが要る
   hasModel: () => !!vrm,

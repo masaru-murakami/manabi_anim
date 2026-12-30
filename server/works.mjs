@@ -6,6 +6,7 @@
 //   thumb.png    一覧に出す絵(1コマ目)
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { isModelId } from "./models.mjs";
 
 export const MAX_PAGES = 5;
 export const PROJECT_MAX = 28 * 1024 * 1024; // Cloud Run の1リクエストの上限(32MB)より少し小さく
@@ -34,7 +35,7 @@ function cleanPose(p) {
 function cleanStage(s) {
   if (!s || typeof s !== "object") return null;
   return {
-    model: String(s.model ?? "").slice(0, 100), loop: s.loop !== false, sway: s.sway !== false,
+    model: String(s.model ?? "").slice(0, 100), ...(isModelId(s.modelId) ? { modelId: s.modelId } : {}), loop: s.loop !== false, sway: s.sway !== false,
     look: Object.fromEntries(["angle", "light", "amb", "fov"].filter((k) => Number.isFinite(s.look?.[k])).map((k) => [k, s.look[k]])),
     cam: nums(s.cam?.pos, 3) && nums(s.cam?.target, 3) ? { pos: s.cam.pos, target: s.cam.target } : null,
   };
@@ -89,7 +90,7 @@ export function createWorks(dataDir) {
       const { thumb, ...project } = p, updatedAt = Math.max(now, (old?.updatedAt ?? 0) + 1);
       put(join(dir, "project.json"), JSON.stringify(project));
       if (thumb) put(join(dir, "thumb.png"), thumb);
-      const meta = { id, title: p.title, fps: p.fps, frames: p.frames, pages: p.pages.length, published: old?.published ?? false, video: old?.video ?? false, createdAt: old?.createdAt ?? now, updatedAt };
+      const meta = { id, title: p.title, fps: p.fps, frames: p.frames, pages: p.pages.length, published: old?.published ?? false, video: old?.video ?? false, createdAt: old?.createdAt ?? now, updatedAt, ...(p.stage?.modelId ? { model: p.stage.modelId } : {}) }; // model: 使っている 3D モデル(管理画面に出す)
       put(join(dir, "meta.json"), JSON.stringify(meta));
       return meta;
     },

@@ -7,10 +7,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApp } from "./server.mjs";
 import { resetCertCache } from "./googleAuth.mjs";
+import { isVrm } from "./models.mjs";
 import { cleanProject } from "./works.mjs";
 
 const dir = mkdtempSync(join(tmpdir(), "anim-test-"));
-const env = { NODE_ENV: "production", GOOGLE_CLIENT_ID: "client-1", LEARNING_TOKEN_SECRET: "s".repeat(40), LEARNING_ADMINS: "boss@example.com", LEARNING_ALLOWED_DOMAINS: "school.example", ANIM_DATA: join(dir, "data") };
+const env = { NODE_ENV: "production", GOOGLE_CLIENT_ID: "client-1", LEARNING_TOKEN_SECRET: "s".repeat(40), LEARNING_ADMINS: "boss@example.com", LEARNING_ALLOWED_DOMAINS: "school.example", ANIM_DATA: join(dir, "data"), ANIM_ASSETS: join(dir, "assets"), ANIM_TMP: join(dir, "tmp") };
 const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const jwk = { ...publicKey.export({ format: "jwk" }), kid: "k1" };
 const fetchFn = async () => new Response(JSON.stringify({ keys: [jwk] }), { headers: { "cache-control": "max-age=300" } });
@@ -119,4 +120,92 @@ test("3D ポーズを、作品と一緒に保存する", () => {
   assert.equal("stage" in cleanProject(project()), false);
   assert.throws(() => cleanProject({ ...project(), pages: [{ vrm: PNG1, pose: [null] }] }), /3D/);
   assert.throws(() => cleanProject({ ...project(), pages: [{ vrm: PNG1, pose: ["x", ...pose.slice(1)] }] }), /3D/);
+});
+
+/** 最小の VRM(中身の情報だけ)。pad で大きさを変える */
+const vrm = (name = "a", pad = 0) => {
+  const j = Buffer.from(JSON.stringify({ asset: { version: "2.0" }, extensions: { VRMC_vrm: { meta: { name } } } })), head = Buffer.alloc(20);
+  head.write("glTF", 0, "latin1"); head.writeUInt32LE(2, 4); head.writeUInt32LE(20 + j.length + pad, 8); head.writeUInt32LE(j.length, 12); head.write("JSON", 16, "latin1");
+  return Buffer.concat([head, j, Buffer.alloc(pad)]);
+};
+const upload = (body) => ({ method: "POST", headers: { "content-type": "application/octet-stream" }, body });
+
+test("3D モデル: 本人だけの非公開で保存し、共有・管理・削除ができる", async () => {
+  const kid = await login("kid@school.example"), other = await login("other@school.example"), boss = await login("boss@example.com");
+  const list = async (who) => (await (await who.call("/api/avatars")).json()).map((m) => m.id);
+  assert.equal((await fetch(`${base}/api/avatars`)).status, 401);
+  assert.equal((await kid.call("/api/avatars?name=x", upload(Buffer.from("not a model, just text")))).status, 400);
+  let r = await kid.call(`/api/avatars?name=${encodeURIComponent("先生")}`, upload(vrm()));
+  assert.equal(r.status, 200); const m = await r.json();
+  assert.deepEqual([m.label, m.shared, m.mine, m.manage, m.canShare], ["先生", false, true, true, true]);
+  assert.deepEqual(Buffer.from(await (await kid.call(m.url)).arrayBuffer()), vrm());
+  // 同じ人が同じファイルを読み込んでも増えない。別の人のものとは分ける
+  assert.equal((await (await kid.call("/api/avatars?name=again", upload(vrm()))).json()).id, m.id);
+  const o = await (await other.call("/api/avatars?name=o", upload(vrm()))).json(); assert.notEqual(o.id, m.id);
+  // 非公開: ほかの人には見えない・変えられない。管理者には見える
+  assert.deepEqual(await list(other), [o.id]); assert.ok((await list(boss)).includes(m.id));
+  assert.equal((await fetch(base + m.url, { redirect: "manual" })).ok, false);
+  assert.equal((await other.call(m.url)).status, 404);
+  assert.equal((await other.call(`/api/avatars/${m.id}`, json("PATCH", { shared: true }))).status, 404);
+  assert.equal((await other.call(`/api/avatars/${m.id}`, { method: "DELETE" })).status, 404);
+  // 共有: 使えるが、変えることと消すことはできない
+  assert.equal((await kid.call(`/api/avatars/${m.id}`, json("PATCH", { shared: true }))).status, 200);
+  assert.ok((await list(other)).includes(m.id)); assert.equal((await other.call(m.url)).status, 200);
+  assert.equal((await other.call(`/api/avatars/${m.id}`, json("PATCH", { shared: false }))).status, 403);
+  assert.equal((await other.call(`/api/avatars/${m.id}`, { method: "DELETE" })).status, 403);
+  // 表示名などの記録や、ほかの場所のファイルは配らない
+  for (const p of [`/avatar-files/${m.id}.json`, `/avatar-files/${m.id}`, "/avatar-files/..%2F..%2Fdata%2Finvites.json"]) assert.equal((await boss.call(p)).status, 404);
+  // 管理画面: 使っている作品が分かり、名前と共有を変えられる
+  const pose = [{ b: {}, hip: [0, 0, 0], yaw: 0, exp: {} }, ...Array(7).fill(null)];
+  const w = await (await kid.call("/api/works/new", json("PUT", { ...project("3Dの作品"), pages: [{ vrm: PNG1, pose }], stage: { model: "先生", modelId: m.id } }))).json();
+  assert.equal((await (await kid.call(`/api/works/${w.id}`)).json()).stage.modelId, m.id);
+  assert.equal((await kid.call("/api/admin/assets")).status, 403);
+  assert.equal((await kid.call(`/api/admin/assets/${m.id}`, json("PATCH", { label: "x" }))).status, 403);
+  let row = (await (await boss.call("/api/admin/assets")).json()).find((a) => a.id === m.id);
+  assert.deepEqual([row.label, row.ownerName, row.shared, row.size, row.used], ["先生", "kid", true, vrm().length, [{ title: "3Dの作品", ownerName: "kid" }]]);
+  assert.equal((await boss.call(`/api/admin/assets/${m.id}`, json("PATCH", { label: " " }))).status, 400);
+  assert.equal((await boss.call(`/api/admin/assets/${m.id}`, json("PATCH", { label: "校長", shared: false }))).status, 200);
+  row = (await (await boss.call("/api/admin/assets")).json()).find((a) => a.id === m.id); assert.deepEqual([row.label, row.shared, row.ownerName], ["校長", false, "kid"]);
+  assert.equal((await other.call(m.url)).status, 404);
+  // 削除: 作品は残る
+  assert.equal((await kid.call(`/api/avatars/${m.id}`, { method: "DELETE" })).status, 200);
+  assert.equal((await kid.call(m.url)).status, 404); assert.equal((await kid.call(`/api/works/${w.id}`)).status, 200);
+});
+
+test("3D モデル: 招待コードの人は保存できず、共有されたものだけ使える", async () => {
+  const boss = await login("boss@example.com");
+  const m = await (await boss.call("/api/avatars?name=shared", upload(vrm("b")))).json();
+  await boss.call(`/api/avatars/${m.id}`, json("PATCH", { shared: true }));
+  const { code } = await (await boss.call("/api/admin/invites", json("POST", { until: "2999-12-31" }))).json();
+  const cookie = (await fetch(`${base}/api/auth/invite`, json("POST", { code, name: "はなこ" }))).headers.get("set-cookie").split(";")[0];
+  const call = (path, o = {}) => fetch(base + path, { ...o, headers: { cookie, ...(o.headers ?? {}) } });
+  assert.equal((await call("/api/avatars?name=x", upload(vrm()))).status, 403);
+  assert.equal((await call("/api/chunks/aaaaaaaa11/0", { ...upload(vrm()), method: "PUT" })).status, 403);
+  assert.deepEqual((await (await call("/api/avatars")).json()).map((x) => [x.id, x.manage]), [[m.id, false]]);
+  assert.equal((await call(m.url)).status, 200);
+});
+
+test("3D モデル: 分割して送れる。大きさの上限は、管理者にはかけない", async () => {
+  const kid = await login("kid@school.example"), other = await login("other@school.example"), boss = await login("boss@example.com");
+  const sendParts = async (who, id, buf) => {
+    const n = Math.ceil(buf.length / (24 * 1024 * 1024));
+    for (let i = 0; i < n; i++) await who.call(`/api/chunks/${id}/${i}`, { ...upload(buf.subarray(i * 24 * 1024 * 1024, (i + 1) * 24 * 1024 * 1024)), method: "PUT" });
+    return n;
+  };
+  const big = vrm("big", 30 * 1024 * 1024), n = await sendParts(kid, "cccccccc33", big); assert.equal(n, 2);
+  assert.equal((await other.call(`/api/avatars?name=x&upload=cccccccc33&parts=${n}`, { method: "POST" })).status, 400); // ほかの人の分割データは使えない
+  const r = await kid.call(`/api/avatars?name=big&upload=cccccccc33&parts=${n}`, { method: "POST" }); assert.equal(r.status, 200);
+  assert.ok(Buffer.from(await (await kid.call((await r.json()).url)).arrayBuffer()).equals(big)); // 30MB を超えるので、流して返す
+  const edge = vrm("edge", 50 * 1024 * 1024 - 1024); // 上限ぎりぎり(3つに分かれる)
+  assert.equal((await kid.call(`/api/avatars?name=edge&upload=ffffffff66&parts=${await sendParts(kid, "ffffffff66", edge)}`, { method: "POST" })).status, 200);
+  const huge = vrm("huge", 51 * 1024 * 1024);
+  assert.equal((await kid.call(`/api/avatars?name=huge&upload=dddddddd44&parts=${await sendParts(kid, "dddddddd44", huge)}`, { method: "POST" })).status, 413);
+  assert.equal((await boss.call(`/api/avatars?name=huge&upload=eeeeeeee55&parts=${await sendParts(boss, "eeeeeeee55", huge)}`, { method: "POST" })).status, 200);
+});
+
+test("VRM かどうかを、中身で確かめる", () => {
+  assert.equal(isVrm(vrm()), true);
+  assert.equal(isVrm(Buffer.from("glTF")), false);
+  const glb = vrm(); glb.write("XXXX_xxx", glb.indexOf("VRMC_vrm"), "latin1"); assert.equal(isVrm(glb), false); // VRM でない 3D データ
+  const broken = vrm(); broken.writeUInt32LE(0xffffffff, 12); assert.equal(typeof isVrm(broken), "boolean");
 });
