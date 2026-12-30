@@ -94,7 +94,38 @@
   .col { flex-direction: column; align-items: stretch; gap: 4px; font-size: 12px; color: var(--muted); }
   .col input { background: #2e323b; color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 7px 10px; font-size: 14px; }
   #uploadCard.attention { outline: 2px solid var(--accent); }
+  /* ---- 3D ポーズ ---- */
+  .modes { margin: 0 0 10px; }
+  #poseWork { display: none; }
+  .posing #poseWork { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 12px; align-items: start; }
+  .posing #sheet, .posing .toolbar { display: none; }
+  @media (max-width: 1100px) { .posing #poseWork { grid-template-columns: minmax(0, 1fr); } }
+  #poseView { position: relative; width: 100%; max-width: calc(68vh * 8 / 9); aspect-ratio: 320 / 360; margin: 0 auto; background: #fff; border-radius: 6px; overflow: hidden; touch-action: none; }
+  #poseView canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  #poseFront { pointer-events: none; }
+  #poseMsg { position: absolute; inset: auto 0 0; padding: 16px; display: flex; flex-direction: column; gap: 10px; align-items: center; color: #333; background: rgba(255,255,255,.85); }
+  #posePanel { display: flex; flex-direction: column; gap: 8px; max-height: calc(68vh + 90px); overflow-y: auto; }
+  #posePanel details { background: #1b1d22; border-radius: 8px; padding: 8px 10px; }
+  #posePanel summary { cursor: pointer; font-size: 14px; font-weight: 600; }
+  #posePanel button, #posePanel select { padding: 5px 9px; font-size: 13px; }
+  #posePanel input[type=file] { display: none; }
+  .pslider { display: grid; grid-template-columns: 5.8em minmax(0, 1fr) 3em; gap: 6px; font-size: 12px; }
+  .pslider input { width: 100%; min-width: 0; }
+  .pslider output { text-align: right; color: var(--muted); }
+  .strip .th.key3d::after, .strip .th.tween3d::after { position: absolute; right: 2px; top: 2px; font-size: 11px; line-height: 1; color: #d9480f; }
+  .strip .th.key3d::after { content: "◆"; }
+  .strip .th.tween3d::after { content: "◇"; }
 </style>
+<!-- 3D ポーズ用のライブラリ。「3D ポーズ」を使うときだけ読み込まれる -->
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.0/examples/jsm/",
+    "@pixiv/three-vrm": "https://cdn.jsdelivr.net/npm/@pixiv/three-vrm@3.7.0/lib/three-vrm.module.min.js"
+  }
+}
+</script>
 </head>
 <body>
 <header>
@@ -104,6 +135,10 @@
 <main>
   <!-- ===== 作画エリア ===== -->
   <section class="work">
+    <div class="bar modes">
+      <button id="modeDraw" class="on">✏️ 描く</button>
+      <button id="modePose" title="3D モデル（VRM）にポーズを付けてコマに入れる">🧍 3D ポーズ</button>
+    </div>
     <div class="bar pager">
       <button id="prevPageBtn" title="前のページ (PageUp)">◀</button>
       <span class="badge page" id="pageNo">ページ 1 / 1</span>
@@ -117,6 +152,110 @@
     </div>
 
     <canvas id="sheet" width="1280" height="720"></canvas>
+
+    <!-- 3D ポーズ: 編集中のコマを拡大して表示。見えている枠がそのまま 1 コマになる -->
+    <div id="poseWork">
+      <div>
+        <div id="poseView">
+          <canvas id="poseBack" width="640" height="720"></canvas>
+          <canvas id="poseGl"></canvas>
+          <canvas id="poseFront"></canvas>
+          <div id="poseMsg"><span id="poseMsgText"></span><button id="poseMsgBtn"></button></div>
+        </div>
+        <div class="bar">
+          <span class="label">向き</span>
+          <button data-cam="0">正面</button>
+          <button data-cam="45">斜め</button>
+          <button data-cam="90">横</button>
+          <button data-cam="180">背面</button>
+          <span class="label">範囲</span>
+          <button data-fit="body">全身</button>
+          <button data-fit="upper">上半身</button>
+          <button data-fit="face">顔</button>
+        </div>
+        <div class="bar">
+          <button id="poseUndo" title="元に戻す (Ctrl+Z)">↶ 戻す</button>
+          <button id="poseRedo" title="やり直し (Ctrl+Y)">↷ やり直し</button>
+          <label><input type="checkbox" id="poseJoints" checked> 関節</label>
+          <label><input type="checkbox" id="poseGrid" checked> 床</label>
+          <label title="腰を動かすときに足の位置を保つ"><input type="checkbox" id="poseFeet" checked> 足を固定</label>
+        </div>
+        <span class="status" id="poseStatus"></span>
+      </div>
+      <div id="posePanel">
+        <details open>
+          <summary>モデル・コマ</summary>
+          <div class="bar"><button id="poseOpen">VRM を開く</button><span class="label" id="poseModel"></span></div>
+          <div class="bar">
+            <label><input type="checkbox" id="poseHere"> このコマに 3D を出す</label>
+            <span class="badge" id="poseKeyState"></span>
+          </div>
+          <div class="bar">
+            <button id="posePage">ページ全体に出す</button>
+            <button id="poseClear" class="danger">すべて消す</button>
+          </div>
+          <div class="bar">
+            <button id="poseAddKey" title="補間のコマを今の形で固定する (K)">◆ キーにする</button>
+            <button id="poseDelKey" title="前後のキーからの補間に戻す (Shift+Delete)">◇ 補間に戻す</button>
+          </div>
+          <label style="margin-top:8px" title="最後のキーから最初のキーへもつなげて補間する"><input type="checkbox" id="poseLoop" checked> ループでつなぐ</label>
+          <input type="file" id="poseVrm" accept=".vrm">
+        </details>
+        <details open>
+          <summary>オニオンスキン</summary>
+          <div class="stack">
+            <label><input type="checkbox" id="poseOnion" checked> 前後のコマを重ねる <kbd>O</kbd></label>
+            <div class="bar" style="margin:0">
+              <label>前（赤） <select id="onionPrev"><option>0</option><option selected>1</option><option>2</option><option>3</option></select></label>
+              <label>次（青） <select id="onionNext"><option>0</option><option selected>1</option><option>2</option><option>3</option></select></label>
+            </div>
+            <label>濃さ <input type="range" id="onionAlpha" min="10" max="80" value="35"></label>
+            <label><input type="checkbox" id="onionColor" checked> 色分けする</label>
+            <label><input type="checkbox" id="onionKeys"> キーのコマだけ</label>
+            <label><input type="checkbox" id="onionLoop"> 最初と最後をつなげて表示</label>
+          </div>
+        </details>
+        <details open>
+          <summary>ポーズ</summary>
+          <div class="bar" id="poseTpl"></div>
+          <div class="bar">
+            <button id="poseCopy">コピー</button>
+            <button id="posePaste">貼り付け</button>
+            <button id="poseMirror">左右反転</button>
+          </div>
+          <p class="note">動き（3D を出している全コマを置き換え）</p>
+          <div class="bar" id="poseMotion"></div>
+        </details>
+        <details open>
+          <summary>関節・手の形</summary>
+          <div class="bar"><select id="poseBone" class="grow" title="関節を選ぶ"></select><button id="poseReset">リセット</button></div>
+          <div class="stack" id="poseRot"></div>
+          <div class="bar">
+            <label>左手 <select id="poseHandL"></select></label>
+            <label>右手 <select id="poseHandR"></select></label>
+          </div>
+        </details>
+        <details>
+          <summary>表情</summary>
+          <div class="stack" id="poseExp">VRM を開くと表示されます</div>
+        </details>
+        <details>
+          <summary>光・揺れ</summary>
+          <div class="stack" id="poseLook"></div>
+          <label style="margin-top:8px" title="再生・書き出しの前にまとめて計算します"><input type="checkbox" id="poseSway" checked> 髪・服の揺れ</label>
+        </details>
+        <details>
+          <summary>書き出し・保存</summary>
+          <div class="stack">
+            <button id="poseSheet" title="3D だけを背景透明の PNG で保存（2行×4列）">スプライトシートを保存（PNG）</button>
+            <button id="poseToPaint">絵に変換（消しゴムで直せる）</button>
+            <button id="poseSave">ポーズを保存（JSON）</button>
+            <button id="poseLoad">ポーズを読込</button>
+          </div>
+          <input type="file" id="poseFile" accept=".json,application/json">
+        </details>
+      </div>
+    </div>
 
     <div class="bar toolbar">
       <div class="group">
@@ -177,6 +316,7 @@
       <h3>👁 表示</h3>
       <div class="stack">
         <label><input type="checkbox" id="showPaint" checked> 絵（ペン）を表示</label>
+        <label><input type="checkbox" id="showVrm" checked> 3D を表示</label>
         <label><input type="checkbox" id="showBg" checked> 背景を表示</label>
         <label><input type="checkbox" id="onion" checked> オニオンスキン（前のコマを薄く重ねる）</label>
       </div>
@@ -298,6 +438,9 @@
         <li>再生順は 上段 1〜4 → 下段 5〜8 → 次のページ。</li>
         <li>背景は絵の下の別レイヤーなので、消しゴムで消えません。画像をコマにドロップしても背景になります。</li>
         <li>カメラ開始中は、編集中のコマにライブ映像が映ります。</li>
+        <li>3D ポーズ: ■（手・足・腰）をドラッグすると手足や体ごと動き、●（関節）をクリックすると輪で回せます。何もない所のドラッグはカメラ回転、右ドラッグは移動、ホイールは拡大縮小です。</li>
+        <li>3D ポーズ: カメラは全コマ共通です。ポーズを変えたコマは「キー（◆）」になり、間のコマ（◇）は自動でつながります。</li>
+        <li>VRM ファイルはこのブラウザの中だけで使い、どこにも送信しません。</li>
       </ul>
       <table>
         <tr><td><kbd>P</kbd> / <kbd>E</kbd></td><td>ペン / 消しゴム</td></tr>
@@ -309,6 +452,8 @@
         <tr><td><kbd>Delete</kbd> / <kbd>Backspace</kbd></td><td>編集中のコマを削除して詰める</td></tr>
         <tr><td><kbd>Space</kbd></td><td>撮影（カメラ開始中）</td></tr>
         <tr><td><kbd>Enter</kbd></td><td>再生 / 停止</td></tr>
+        <tr><td><kbd>K</kbd> / <kbd>Shift</kbd>+<kbd>Delete</kbd></td><td>3D ポーズ: キーにする / 補間に戻す</td></tr>
+        <tr><td><kbd>O</kbd></td><td>3D ポーズ: オニオンスキンの表示切り替え</td></tr>
       </table>
     </details>
   </div>
@@ -343,6 +488,7 @@ let current = 0;             // 再生中のコマ（全ページ通し番号）
 let playing = true, playTimer = null, step = 0;
 let stroke = null;           // 描画中のストローク情報
 let dirty = true;
+let pose3d = null;           // 3D ポーズ機能（ファイル末尾のスクリプトで設定）
 
 const getFps = () => Math.min(60, Math.max(1, Number(fpsInput.value) || 8));
 
@@ -359,6 +505,10 @@ function newPage() {
   c.bg = document.createElement('canvas');   // 背景レイヤー（作画レイヤーの下）
   c.bg.width = W; c.bg.height = H;
   c.bg.getContext('2d', { willReadFrequently: true });
+  c.vrm = document.createElement('canvas');  // 3D レイヤー（背景と作画の間）。pose から描かれる
+  c.vrm.width = W; c.vrm.height = H;
+  c.pose = Array(N).fill(null);              // コマごとの 3D ポーズ
+  c.vdirty = new Set(); c.vver = 0;          // 描き直しが必要なコマ / 3D レイヤーの版
   c.undo = []; c.redo = [];  // 元に戻す履歴はページごと
   c.ver = 0;                 // 内容が変わるたびに増える（空コマ判定のキャッシュ用）
   c.cache = { ver: -1 };
@@ -381,6 +531,7 @@ function updatePager() {
   document.getElementById('delPageBtn').disabled = pages.length <= 1;
   document.getElementById('pageInfo').textContent = `全 ${total()} コマ（最大 ${MAX_PAGES} ページ）`;
   activeNoEl.textContent = `P${pageIdx + 1} - ${active + 1}（通し ${pageIdx * N + active + 1}）`;
+  pose3d?.cellChanged();
 }
 
 function addPage() {
@@ -391,9 +542,13 @@ function addPage() {
 }
 function deletePage() {
   if (pages.length <= 1 || !confirm(`ページ ${pageIdx + 1} を削除しますか？`)) return;
+  const keep = pose3d?.poseAt(pageIdx * N + active);
   pages.splice(pageIdx, 1);
   step = 0; current = 0;
-  goPage(Math.min(pageIdx, pages.length - 1));
+  pageIdx = Math.min(pageIdx, pages.length - 1);
+  pose3d?.fixKeys(keep);
+  goPage(pageIdx);
+  pose3d?.invalidateAll();
 }
 document.getElementById('prevPageBtn').onclick = () => goPage(pageIdx - 1);
 document.getElementById('nextPageBtn').onclick = () => goPage(pageIdx + 1);
@@ -403,25 +558,41 @@ document.getElementById('delPageBtn').onclick = deletePage;
 // ---------- 元に戻す / やり直し ----------
 const MAX_UNDO = 30;
 const layerCtx = (page, layer) => (layer === 'bg' ? page.bg : page).getContext('2d');
-// layer: 'paint' / 'bg' / 'both'（並べ替えなど両方のレイヤーを同時に変える操作）
+// layer ごとの保存対象。3D は画像ではなくポーズ（数値）だけを残し、戻したときに描き直す
+const UNDO_LAYERS = {
+  paint: { layers: ['paint'] },
+  bg: { layers: ['bg'] },
+  pose: { layers: [], pose: true },
+  all: { layers: ['paint'], pose: true },          // 3D を絵に変換
+  both: { layers: ['paint', 'bg'], pose: true },   // 並べ替えなど、すべてを同時に変える操作
+};
+const undoEntry = (page, layers, pose) => ({
+  layers, data: layers.map(l => layerCtx(page, l).getImageData(0, 0, W, H)), pose: pose ? JSON.stringify(page.pose) : null,
+});
 function pushUndo(layer = 'paint', page = paint) {
-  const layers = layer === 'both' ? ['paint', 'bg'] : [layer];
-  page.undo.push({ layers, data: layers.map(l => layerCtx(page, l).getImageData(0, 0, W, H)) });
+  page.undo.push(undoEntry(page, UNDO_LAYERS[layer].layers, UNDO_LAYERS[layer].pose));
   if (page.undo.length > MAX_UNDO) page.undo.shift();
   page.redo.length = 0;
 }
 function swapHistory(from, to) {
   if (!from.length) return;
   const e = from.pop();
-  to.push({ layers: e.layers, data: e.layers.map(l => layerCtx(paint, l).getImageData(0, 0, W, H)) });
+  to.push(undoEntry(paint, e.layers, !!e.pose));
   e.layers.forEach((l, k) => layerCtx(paint, l).putImageData(e.data[k], 0, 0));
   touch();
+  if (e.pose) {
+    paint.pose = JSON.parse(e.pose);
+    pose3d?.invalidateAll();
+    pose3d?.cellChanged();
+  }
   dirty = true;
 }
 const undo = () => swapHistory(paint.undo, paint.redo);
 const redo = () => swapHistory(paint.redo, paint.undo);
 document.getElementById('undoBtn').onclick = undo;
 document.getElementById('redoBtn').onclick = redo;
+document.getElementById('poseUndo').onclick = undo;
+document.getElementById('poseRedo').onclick = redo;
 
 // ---------- 道具 ----------
 function setTool(t) {
@@ -547,11 +718,13 @@ fileInput.onchange = async () => {
 };
 
 document.getElementById('savePngBtn').onclick = () => {
+  pose3d?.bake();
   const c = document.createElement('canvas');
   c.width = W; c.height = H;
   const g = c.getContext('2d');
   g.fillStyle = '#fff'; g.fillRect(0, 0, W, H);
   if (showBg()) g.drawImage(paint.bg, 0, 0);
+  if (showVrm()) g.drawImage(paint.vrm, 0, 0);
   if (showPaint()) g.drawImage(paint, 0, 0);
   c.toBlob(blob => download(blob, `flipbook_page${pageIdx + 1}.png`));
 };
@@ -568,6 +741,8 @@ const showBg = () => document.getElementById('showBg').checked;
 document.getElementById('showBg').onchange = () => { dirty = true; };
 const showPaint = () => document.getElementById('showPaint').checked;
 document.getElementById('showPaint').onchange = () => { dirty = true; };
+const showVrm = () => document.getElementById('showVrm').checked;
+document.getElementById('showVrm').onchange = () => { dirty = true; pose3d?.cellChanged(); };
 
 // 画像（または動画の現在フレーム）を指定したコマに描く
 function drawFit(page, cell, img, layer = 'bg', flip = false) {
@@ -838,6 +1013,7 @@ function render() {
     sctx.fillStyle = '#000'; sctx.fillRect(cellX(active), cellY(active), SW, SH);
     fitInto(sctx, active, camVideo, camMirror());
   }
+  if (showVrm()) sctx.drawImage(paint.vrm, 0, 0);
   if (showPaint()) sctx.drawImage(paint, 0, 0);
 
   // 各コマに 1 つ前のコマを薄く重ねる（白は乗算で消える）
@@ -883,11 +1059,14 @@ function render() {
 const cellOf = g => ({ page: pages[Math.floor(g / N)], cell: g % N });
 function getFrame(g) {
   const { page, cell } = cellOf(g);
-  return ['paint', 'bg'].map(l => layerCtx(page, l).getImageData(cellX(cell), cellY(cell), SW, SH));
+  const f = ['paint', 'bg'].map(l => layerCtx(page, l).getImageData(cellX(cell), cellY(cell), SW, SH));
+  f.pose = page.pose[cell];
+  return f;
 }
 function putFrame(g, f) {
   const { page, cell } = cellOf(g);
   ['paint', 'bg'].forEach((l, k) => layerCtx(page, l).putImageData(f[k], cellX(cell), cellY(cell)));
+  page.pose[cell] = f.pose;
   touch(page);
 }
 // 通し番号 from のコマを to の位置へ移動（間のコマは 1 つずつずれる）
@@ -896,11 +1075,13 @@ function moveFrame(from, to) {
   if (from === to) return;
   const lo = Math.min(from, to), hi = Math.max(from, to);
   for (let pg = Math.floor(lo / N); pg <= Math.floor(hi / N); pg++) pushUndo('both', pages[pg]);
+  pose3d?.freeze(from);
   const frames = [];
   for (let g = lo; g <= hi; g++) frames.push(getFrame(g));
   const [m] = frames.splice(from - lo, 1);
   frames.splice(to - lo, 0, m);
   frames.forEach((f, k) => putFrame(lo + k, f));
+  pose3d?.invalidateAll();
   goFrame(to);
 }
 function goFrame(g) {
@@ -912,11 +1093,15 @@ const moveActive = d => moveFrame(pageIdx * N + active, pageIdx * N + active + d
 // 通し番号 g のコマの絵と背景を消し、後ろのコマを 1 つずつ前に詰める（最後のコマは空になる）
 function deleteFrame(g) {
   const T = total();
+  const keep = pose3d?.poseAt(g);
   for (let pg = Math.floor(g / N); pg < pages.length; pg++) pushUndo('both', pages[pg]);
   for (let k = g + 1; k < T; k++) putFrame(k - 1, getFrame(k));
   const { page, cell } = cellOf(T - 1);
   ['paint', 'bg'].forEach(l => layerCtx(page, l).clearRect(cellX(cell), cellY(cell), SW, SH));
+  page.pose[cell] = null;
   touch(page);
+  pose3d?.fixKeys(keep);
+  pose3d?.invalidateAll();
   goFrame(g);
 }
 const deleteActive = () => deleteFrame(pageIdx * N + active);
@@ -976,15 +1161,18 @@ function updateStrip() {
   const thumbs = stripEl.querySelectorAll('.th');
   if (thumbs.length !== total()) { buildStrip(); stripKey = ''; return updateStrip(); }
   // 内容・表示設定が変わったときだけサムネイルを描き直す
-  const key = pages.map(p => p.ver).join() + showBg() + showPaint();
+  const key = pages.map(p => `${p.ver}.${p.vver}`).join() + showBg() + showPaint() + showVrm();
   thumbs.forEach((th, g) => {
     if (key !== stripKey) {
       const { page, cell } = cellOf(g);
       const t = th.firstChild.getContext('2d');
       t.fillStyle = '#fff'; t.fillRect(0, 0, t.canvas.width, t.canvas.height);
       if (showBg()) t.drawImage(page.bg, cellX(cell), cellY(cell), SW, SH, 0, 0, t.canvas.width, t.canvas.height);
+      if (showVrm()) t.drawImage(page.vrm, cellX(cell), cellY(cell), SW, SH, 0, 0, t.canvas.width, t.canvas.height);
       if (showPaint()) t.drawImage(page, cellX(cell), cellY(cell), SW, SH, 0, 0, t.canvas.width, t.canvas.height);
       th.classList.toggle('empty', !hasContent(g));
+      th.classList.toggle('tween3d', page.pose[cell] === 'tween');
+      th.classList.toggle('key3d', !!page.pose[cell] && page.pose[cell] !== 'tween');
     }
     th.classList.toggle('active', g === pageIdx * N + active);
     th.classList.toggle('playing', g === current);
@@ -1024,7 +1212,8 @@ function hasContent(g) {
   if (page.cache.ver !== page.ver) {
     page.cache = { ver: page.ver, paint: cellsFilled(page), bg: cellsFilled(page.bg) };
   }
-  return (showPaint() && page.cache.paint[cell]) || (showBg() && page.cache.bg[cell]);
+  return (showPaint() && page.cache.paint[cell]) || (showBg() && page.cache.bg[cell])
+    || (showVrm() && !!page.pose[cell] && !!pose3d?.hasModel());
 }
 // 再生するコマの通し番号の一覧
 // trim = true なら 1 コマ目から最後に描いたコマまで（途中の空のコマも含める）
@@ -1042,6 +1231,7 @@ function showFrame(g, list = playlist()) {
   const page = pages[Math.floor(g / N)], cell = g % N;
   pctx.fillStyle = '#fff'; pctx.fillRect(0, 0, SW, SH);
   if (showBg()) pctx.drawImage(page.bg, cellX(cell), cellY(cell), SW, SH, 0, 0, SW, SH);
+  if (showVrm()) pctx.drawImage(page.vrm, cellX(cell), cellY(cell), SW, SH, 0, 0, SW, SH);
   if (showPaint()) pctx.drawImage(page, cellX(cell), cellY(cell), SW, SH, 0, 0, SW, SH);
   const pos = list.indexOf(g);
   frameNoEl.textContent = pos >= 0 ? `${pos + 1} / ${list.length}` : `- / ${list.length}`;
@@ -1067,6 +1257,7 @@ function tick() {
   playTimer = setTimeout(tick, 1000 / getFps());
 }
 function play() {
+  pose3d?.bake();
   playing = true;
   playBtn.textContent = '■ 停止 (Enter)';
   clearTimeout(playTimer); tick();
@@ -1091,6 +1282,7 @@ async function makeWebm() {
   const wasPlaying = playing;
   stop();
   try {
+    pose3d?.bake();
     const fps = getFps();
     const rec = new MediaRecorder(playCanvas.captureStream(fps), { mimeType: 'video/webm' });
     const chunks = [];
@@ -1230,6 +1422,8 @@ document.getElementById('uploadBtn').onclick = async () => {
 // ---------- キーボード ----------
 document.addEventListener('keydown', e => {
   if (e.target.tagName === 'INPUT' && e.target.type !== 'checkbox' && e.target.type !== 'range') return;
+  if (e.target.tagName === 'SELECT' || (e.target.type === 'range' && e.code.startsWith('Arrow'))) return;   // 選択肢・スライダーの操作を優先
+  if (pose3d?.key(e)) return;
   if (e.ctrlKey && e.code === 'KeyZ') { e.preventDefault(); e.shiftKey ? redo() : undo(); }
   else if (e.ctrlKey && e.code === 'KeyY') { e.preventDefault(); redo(); }
   else if (e.ctrlKey) return;
@@ -1250,6 +1444,888 @@ document.addEventListener('keydown', e => {
 pages.push(newPage());
 goPage(0);
 play();
+</script>
+
+<script>
+// ====================================================================
+//  3D ポーズ（VRM）
+//  ポーズは page.pose[コマ]、描いた姿は page.vrm（背景と絵の間のレイヤー）に入れる。
+//  page.pose の中身: null = 3D なし / 'tween' = 前後のキーから補間 / {b,hip,yaw,exp} = キー
+//  ライブラリは「3D ポーズ」を初めて使うときに読み込む。
+// ====================================================================
+{
+const $ = id => document.getElementById(id);
+const { sin, cos, abs, max, min, PI } = Math;
+const clamp = (v, lo, hi) => min(hi, max(lo, v));
+const rad = d => d * PI / 180, deg = r => r * 180 / PI;
+const clone = o => JSON.parse(JSON.stringify(o));
+const RW = SW * 2, RH = SH * 2;          // 3D を描く大きさ（コマの 2 倍で描いて縮める）
+const back = $('poseBack'), bctx = back.getContext('2d');
+const front = $('poseFront'), fctx = front.getContext('2d');
+const glCanvas = $('poseGl'), view = $('poseView');
+const status = t => { $('poseStatus').textContent = t; };
+
+let THREE, OrbitControls, TransformControls, GLTFLoader, VRMLoaderPlugin, VRMUtils;
+let renderer, scene, camera, orbit, gizmo, sun, ambient, holder, helpers, grid, loader;
+let qa, qb, eu, ray, restHip;
+let vrm = null, isVrm0 = false, modelH = 1.6, headY = 1.4;
+let on = false;                          // 3D ポーズモードか
+let live = null;                         // 今モデルに当てているポーズ（向きと表情の保持用）
+let selected = null, drag = null, clip = null, camMoving = false;
+let swayStale = false;                   // 揺れを含めた描き直しが必要か
+const look = { angle: 30, light: 100, amb: 30, fov: 20 };
+
+// ---------- 関節 ----------
+const BONES = [
+  ['hips', '腰'], ['spine', '背骨'], ['chest', '胸'], ['upperChest', '上胸'], ['neck', '首'], ['head', '頭'],
+  ['leftShoulder', '左肩'], ['leftUpperArm', '左上腕'], ['leftLowerArm', '左ひじ'], ['leftHand', '左手'],
+  ['rightShoulder', '右肩'], ['rightUpperArm', '右上腕'], ['rightLowerArm', '右ひじ'], ['rightHand', '右手'],
+  ['leftUpperLeg', '左もも'], ['leftLowerLeg', '左ひざ'], ['leftFoot', '左足'], ['leftToes', '左つま先'],
+  ['rightUpperLeg', '右もも'], ['rightLowerLeg', '右ひざ'], ['rightFoot', '右足'], ['rightToes', '右つま先'],
+];
+const FINGERS = ['Index', 'Middle', 'Ring', 'Little'].flatMap(f => ['Proximal', 'Intermediate', 'Distal'].map(s => f + s))
+  .concat(['ThumbMetacarpal', 'ThumbProximal', 'ThumbDistal']);
+const ALL_BONES = BONES.map(b => b[0]).concat(['left', 'right'].flatMap(s => FINGERS.map(f => s + f)));
+const IK = {
+  leftHand: ['leftUpperArm', 'leftLowerArm'], rightHand: ['rightUpperArm', 'rightLowerArm'],
+  leftFoot: ['leftUpperLeg', 'leftLowerLeg'], rightFoot: ['rightUpperLeg', 'rightLowerLeg'],
+};
+const nodeOf = b => vrm?.humanoid.getNormalizedBoneNode(b) ?? null;
+const wpos = o => o.getWorldPosition(new THREE.Vector3());
+const wquat = o => o.getWorldQuaternion(new THREE.Quaternion());
+
+// ---------- ポーズの読み書きと補間 ----------
+// 向きは VRM1.0 の座標系（正面 +Z）、hip は腰の高さを 1 とした移動量。モデルを替えても使い回せる
+const emptyPose = () => ({ b: {}, hip: [0, 0, 0], yaw: 0, exp: {} });
+const flip0 = q => (isVrm0 ? [-q[0], q[1], -q[2], q[3]] : q);   // VRM0.x は前後が逆
+const here = () => pageIdx * N + active;
+const poseCell = g => pages[Math.floor(g / N)].pose[g % N];
+const isKey = p => !!p && p !== 'tween';
+const cells3d = () => [...Array(total()).keys()].filter(poseCell);
+const loopOn = () => $('poseLoop').checked;
+
+function lerpPose(a, b, t) {
+  const p = emptyPose();
+  for (const k of new Set([...Object.keys(a.b), ...Object.keys(b.b)])) {
+    qa.fromArray(a.b[k] ?? [0, 0, 0, 1]); qb.fromArray(b.b[k] ?? [0, 0, 0, 1]);
+    p.b[k] = qa.slerp(qb, t).toArray();
+  }
+  p.hip = a.hip.map((v, i) => v + (b.hip[i] - v) * t);
+  p.yaw = a.yaw + (((b.yaw - a.yaw) % 360 + 540) % 360 - 180) * t;   // 近い方へ回る
+  for (const k of new Set([...Object.keys(a.exp), ...Object.keys(b.exp)])) p.exp[k] = (a.exp[k] ?? 0) * (1 - t) + (b.exp[k] ?? 0) * t;
+  return p;
+}
+// 通し番号 g のポーズ（3D のないコマなら null）
+function poseAt(g) {
+  const own = poseCell(g);
+  if (!own) return null;
+  if (isKey(own)) return own;
+  const list = cells3d(), n = list.length, i = list.indexOf(g);   // 3D のコマだけを数えて補間する
+  const ks = list.flatMap((c, k) => (isKey(poseCell(c)) ? [k] : []));
+  if (!ks.length) return POSES['立ち']();
+  const at = k => poseCell(list[(k + n) % n]);
+  let a = ks.filter(k => k < i).pop(), b = ks.find(k => k > i);
+  if (a === undefined) { if (!loopOn()) return at(b); a = ks[ks.length - 1] - n; }
+  if (b === undefined) { if (!loopOn()) return at(a); b = ks[0] + n; }
+  return lerpPose(at(a), at(b), (i - a) / (b - a));
+}
+function applyPose(p) {
+  live = clone(p);
+  for (const b of ALL_BONES) nodeOf(b)?.quaternion.fromArray(flip0(p.b[b] ?? [0, 0, 0, 1]));
+  const s = isVrm0 ? -1 : 1, h = restHip.y;
+  nodeOf('hips').position.set(restHip.x + p.hip[0] * h * s, restHip.y + p.hip[1] * h, restHip.z + p.hip[2] * h * s);
+  holder.rotation.y = rad(p.yaw);
+  const em = vrm.expressionManager;
+  em?.expressions.forEach(e => em.setValue(e.expressionName, p.exp[e.expressionName] ?? 0));
+  syncModel(0);
+}
+function readPose() {
+  const p = emptyPose();
+  for (const b of ALL_BONES) {
+    const q = nodeOf(b)?.quaternion;
+    if (q && abs(q.w) < 0.999999) p.b[b] = flip0(q.toArray()).map(v => +v.toFixed(5));
+  }
+  const s = isVrm0 ? -1 : 1, d = nodeOf('hips').position.clone().sub(restHip).divideScalar(restHip.y);
+  p.hip = [d.x * s, d.y, d.z * s].map(v => +v.toFixed(5));
+  p.yaw = live.yaw;
+  p.exp = { ...live.exp };
+  return p;
+}
+// 関節と表情をモデル本体に反映。dt > 0 なら髪・服の揺れも進める
+function syncModel(dt) {
+  vrm.humanoid.update();
+  vrm.expressionManager?.update();
+  holder.updateMatrixWorld(true);
+  vrm.nodeConstraintManager?.update();
+  if (dt > 0 && $('poseSway').checked) vrm.springBoneManager?.update(dt);
+}
+
+// ---------- 編集の記録 ----------
+const editing = () => !!drag || !!gizmo?.dragging || !!held;
+// モデルの今の姿を、編集中のコマのキーにする
+function commit() {
+  if (!vrm || !paint.pose[active]) return;
+  setPose(readPose());
+}
+function setPose(p) {
+  pushUndo('pose');
+  paint.pose[active] = clone(p);
+  invalidate([here()]);
+  cellChanged();
+}
+// 複数のコマをまとめて変える。fn(通し番号) が返した値を入れる（undefined なら変えない）
+function changeCells(list, fn) {
+  const next = list.map(fn);
+  new Set(list.map(g => Math.floor(g / N))).forEach(i => pushUndo('pose', pages[i]));
+  list.forEach((g, k) => { if (next[k] !== undefined) pages[Math.floor(g / N)].pose[g % N] = clone(next[k]); });
+}
+// キーが 1 つも無くなったら、残った補間のコマにポーズを引き継ぐ
+function fixKeys(keep) {
+  const list = cells3d();
+  if (!list.length || !keep || list.some(g => isKey(poseCell(g)))) return;
+  const g = list.reduce((a, b) => (abs(b - here()) < abs(a - here()) ? b : a));
+  pages[Math.floor(g / N)].pose[g % N] = clone(keep);
+}
+
+// ---------- ポーズ・動きのテンプレート（角度は度） ----------
+function mk(rot, hip = [0, 0, 0]) {
+  const p = { ...emptyPose(), hip };
+  for (const [b, r] of Object.entries(rot)) p.b[b] = qa.setFromEuler(eu.set(...r.map(rad), 'XYZ')).toArray();
+  return p;
+}
+const ARMS = { leftUpperArm: [0, 0, -72], rightUpperArm: [0, 0, 72], leftLowerArm: [0, -12, 0], rightLowerArm: [0, 12, 0] };
+const POSES = {
+  '立ち': () => mk(ARMS),
+  'T ポーズ': () => emptyPose(),
+  'ばんざい': () => mk({ leftUpperArm: [0, 0, 62], rightUpperArm: [0, 0, -62], leftLowerArm: [0, 0, 12], rightLowerArm: [0, 0, -12], head: [-8, 0, 0] }),
+  '手をあげる': () => mk({ ...ARMS, rightUpperArm: [0, 0, -40], rightLowerArm: [0, 0, -50] }),
+  '腰に手': () => mk({ leftUpperArm: [15, 0, -48], rightUpperArm: [15, 0, 48], leftLowerArm: [0, 0, -95], rightLowerArm: [0, 0, 95] }),
+  '座る': () => mk({ leftUpperArm: [-25, 0, -72], rightUpperArm: [-25, 0, 72], leftLowerArm: [0, -45, 0], rightLowerArm: [0, 45, 0], leftUpperLeg: [-88, 0, 0], rightUpperLeg: [-88, 0, 0], leftLowerLeg: [88, 0, 0], rightLowerLeg: [88, 0, 0] }, [0, -0.45, 0]),
+};
+function gait(p, leg, knee, arm, elbow, lean, bob) {
+  const s = sin(p), c = cos(p);
+  return mk({
+    spine: [lean, s * 5, 0], hips: [0, -s * 6, 0],
+    leftUpperLeg: [-leg * s - 4, 0, 0], rightUpperLeg: [leg * s - 4, 0, 0],
+    leftLowerLeg: [6 + knee * max(0, c), 0, 0], rightLowerLeg: [6 + knee * max(0, -c), 0, 0],
+    leftUpperArm: [arm * s, 0, -74], rightUpperArm: [-arm * s, 0, 74],
+    leftLowerArm: [0, -elbow, 0], rightLowerArm: [0, elbow, 0],
+  }, [0, bob * (abs(c) - 1), 0]);
+}
+const MOTIONS = {              // t = 0〜1 で 1 周
+  '歩く': t => gait(t * 2 * PI, 26, 48, 28, 18, 2, 0.03),
+  '走る': t => gait(t * 2 * PI, 48, 85, 48, 80, 12, 0.07),
+  '手を振る': t => mk({ ...ARMS, rightUpperArm: [0, 0, -25], rightLowerArm: [0, 0, -65 + 25 * sin(t * 2 * PI)], head: [0, 0, 4 * sin(t * 2 * PI)] }),
+  'ジャンプ': t => {
+    const up = t > 0.25 && t < 0.85 ? sin((t - 0.25) / 0.6 * PI) : 0;                                 // 浮いている量
+    const sq = t <= 0.25 ? sin(t / 0.25 * PI) : t >= 0.85 ? sin((t - 0.85) / 0.15 * PI) : 0;          // しゃがみ
+    const k = sq * 50 + up * 25;
+    return mk({
+      ...ARMS, leftUpperArm: [sq * 35, 0, -72 + up * 130], rightUpperArm: [sq * 35, 0, 72 - up * 130], spine: [sq * 18, 0, 0],
+      leftUpperLeg: [-k, 0, 0], rightUpperLeg: [-k, 0, 0], leftLowerLeg: [k * 2, 0, 0], rightLowerLeg: [k * 2, 0, 0],
+      leftFoot: [up * 30 - sq * 50, 0, 0], rightFoot: [up * 30 - sq * 50, 0, 0],
+    }, [0, up * 0.35 - sq * 0.32, 0]);
+  },
+  'うなずく': t => mk({ ...ARMS, neck: [8 * (1 - cos(t * 2 * PI)), 0, 0], head: [10 * (1 - cos(t * 2 * PI)), 0, 0] }),
+};
+// 指の形は manabi_manga（vroidHands.mjs）から移植。[横向き, 曲げ]（度）
+const FIST = [75, 95, 65], FLAT = [0, 0, 0];
+const HANDS = {
+  '自然': [[[10, 5], [8, 8], [5, 8]], [15, 20, 12], [20, 25, 16], [24, 30, 18], [28, 34, 20]],
+  '開く': [[[-10, 0], [-4, 0], [0, 0]], FLAT, FLAT, FLAT, FLAT, [-8, -1, 6, 13]],
+  '握る': [[[25, 15], [30, 25], [15, 40]], FIST, FIST, FIST, FIST],
+  '指さし': [[[28, 20], [35, 28], [15, 45]], FLAT, FIST, FIST, FIST],
+  'ピース': [[[40, 25], [40, 30], [15, 40]], FLAT, FLAT, FIST, FIST, [-10, 8, 0, 0]],
+  '親指を立てる': [[[-25, -10], [-8, 0], [-5, -5]], FIST, FIST, FIST, FIST],
+  'がおー': [[[0, 10], [5, 30], [0, 50]], [10, 70, 50], [10, 70, 50], [10, 70, 50], [10, 70, 50], [-10, -2, 6, 14]],
+};
+function setHand(side, name) {
+  const [thumb, ...rest] = HANDS[name], yaws = rest[4] ?? [0, 0, 0, 0], sg = side === 'left' ? 1 : -1;
+  const put = (bone, yaw, curl) => nodeOf(side + bone)?.quaternion.fromArray(flip0(qa.setFromEuler(eu.set(0, sg * rad(yaw), -sg * rad(curl), 'YZX')).toArray()));
+  ['Metacarpal', 'Proximal', 'Distal'].forEach((j, i) => put('Thumb' + j, ...thumb[i]));
+  ['Index', 'Middle', 'Ring', 'Little'].forEach((f, k) => ['Proximal', 'Intermediate', 'Distal'].forEach((j, i) => put(f + j, i ? 0 : yaws[k], rest[k][i])));
+  syncModel(0);
+  commit();
+}
+
+// ---------- 手足・腰をつかんで動かす（2 関節の逆運動学） ----------
+function rotateWorld(node, dq) {         // ワールド座標での回転 dq を加える
+  const pq = wquat(node.parent);
+  node.quaternion.premultiply(pq.clone().invert().multiply(dq).multiply(pq));
+  node.updateMatrixWorld(true);
+}
+function setWorldQuat(node, q) {
+  node.quaternion.copy(wquat(node.parent).invert().multiply(q));
+  node.updateMatrixWorld(true);
+}
+function solveIk(end, target) {
+  const [upN, loN] = IK[end].map(nodeOf), endN = nodeOf(end), foot = end.endsWith('Foot');
+  if (!upN || !loN || !endN) return;
+  const a = wpos(upN), b = wpos(loN), c = wpos(endN), l1 = a.distanceTo(b), l2 = b.distanceTo(c);
+  const dir = target.clone().sub(a);
+  if (dir.lengthSq() < 1e-8 || l1 < 1e-6 || l2 < 1e-6) return;
+  const d = clamp(dir.length(), abs(l1 - l2) + 1e-3, (l1 + l2) * 0.9995);
+  dir.normalize();
+  const perp = v => v.addScaledVector(dir, -v.dot(dir));
+  let pole = perp(b.clone().sub(a));     // ひじ・ひざの曲がる向き
+  const line = c.clone().sub(a).normalize(), off = b.clone().sub(a);
+  if (off.addScaledVector(line, -off.dot(line)).length() < l1 * 0.03 || pole.length() < l1 * 0.01) {
+    // ほぼ伸びきっているときは、ひざは前・ひじは後ろへ曲げる
+    pole = perp(new THREE.Vector3(0, 0, foot ? 1 : -1).applyQuaternion(wquat(holder)));
+    if (pole.length() < 0.05) pole = perp(new THREE.Vector3(0, foot ? 1 : -1, 0));
+  }
+  pole.normalize();
+  const ca = clamp((l1 * l1 + d * d - l2 * l2) / (2 * l1 * d), -1, 1);
+  const nb = dir.clone().multiplyScalar(ca).addScaledVector(pole, Math.sqrt(1 - ca * ca));   // 上腕・ももの新しい向き
+  const nc = a.clone().addScaledVector(dir, d), dq = new THREE.Quaternion();
+  rotateWorld(upN, dq.setFromUnitVectors(b.sub(a).normalize(), nb.normalize()));
+  const b2 = wpos(loN), c2 = wpos(endN);
+  rotateWorld(loN, dq.setFromUnitVectors(c2.sub(b2).normalize(), nc.sub(b2).normalize()));
+}
+const toNdc = e => {
+  const r = view.getBoundingClientRect();
+  return new THREE.Vector2((e.clientX - r.left) / r.width * 2 - 1, 1 - (e.clientY - r.top) / r.height * 2);
+};
+function screenOf(node) {
+  const v = wpos(node).project(camera);
+  return { x: (v.x + 1) / 2 * view.clientWidth, y: (1 - v.y) / 2 * view.clientHeight };
+}
+const modelHere = () => on && vrm && !!paint.pose[active];
+function hitJoint(e) {
+  if (!modelHere() || !$('poseJoints').checked) return null;
+  const r = view.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+  let best = null, bd = e.pointerType === 'touch' ? 22 : 12;
+  for (const [b] of BONES) {
+    const n = nodeOf(b);
+    if (!n) continue;
+    const s = screenOf(n), d = Math.hypot(s.x - x, s.y - y) - (IK[b] || b === 'hips' ? 3 : 0);
+    if (d < bd) { bd = d; best = b; }
+  }
+  return best;
+}
+// カメラ操作（OrbitControls）より先に受け取る
+view.addEventListener('pointerdown', e => {
+  if (e.button !== 0 || drag || !vrm || (gizmo.object && gizmo.axis)) return;
+  const b = hitJoint(e);
+  if (!b) return;
+  e.stopPropagation();
+  select(b);
+  if (!IK[b] && b !== 'hips') return;
+  const p = wpos(nodeOf(b));
+  const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(camera.getWorldDirection(new THREE.Vector3()), p);
+  ray.setFromCamera(toNdc(e), camera);
+  const hit = ray.ray.intersectPlane(plane, new THREE.Vector3());
+  if (!hit) return;
+  const feet = ['leftFoot', 'rightFoot'].filter(nodeOf).map(f => ({ f, p: wpos(nodeOf(f)), q: wquat(nodeOf(f)) }));
+  drag = { b, plane, off: p.sub(hit), feet, q: wquat(nodeOf(b)), id: e.pointerId, moved: false, x: e.clientX, y: e.clientY };
+  view.setPointerCapture(e.pointerId);
+}, true);
+view.addEventListener('pointermove', e => {
+  if (!drag || e.pointerId !== drag.id) return;
+  e.stopPropagation();
+  if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 3) return;   // クリックだけなら動かさない
+  drag.moved = true;
+  ray.setFromCamera(toNdc(e), camera);
+  const t = ray.ray.intersectPlane(drag.plane, new THREE.Vector3());
+  if (!t) return;
+  t.add(drag.off);
+  const n = nodeOf(drag.b);
+  if (drag.b === 'hips') {
+    n.position.copy(n.parent.worldToLocal(t));
+    n.updateMatrixWorld(true);
+    if ($('poseFeet').checked) drag.feet.forEach(({ f, p, q }) => { solveIk(f, p); setWorldQuat(nodeOf(f), q); });
+  } else {
+    solveIk(drag.b, t);
+    if (drag.b.endsWith('Foot')) setWorldQuat(n, drag.q);     // 足裏の向きは保つ
+  }
+  syncModel(0);
+}, true);
+const endDrag = e => {
+  if (!drag || e.pointerId !== drag.id) return;
+  e.stopPropagation();
+  const moved = drag.moved;
+  drag = null;
+  if (moved) commit();
+};
+view.addEventListener('pointerup', endDrag, true);
+view.addEventListener('pointercancel', endDrag, true);
+
+function select(b) {
+  selected = b && nodeOf(b) ? b : null;
+  if (selected && modelHere()) gizmo.attach(nodeOf(selected)); else gizmo?.detach();
+  if (selected) $('poseBone').value = selected;
+  syncUi();
+}
+$('poseBone').onchange = () => select($('poseBone').value);
+
+// ---------- スライダー ----------
+// input の間はモデルだけを動かし、離したとき（change）に記録する
+function slider(parent, name, lo, hi, get, set, unit, done = commit) {
+  const row = document.createElement('label'); row.className = 'pslider';
+  const t = document.createElement('span'), r = document.createElement('input'), o = document.createElement('output');
+  t.textContent = name; r.type = 'range'; r.min = lo; r.max = hi;
+  row.append(t, r, o); parent.appendChild(row);
+  const sync = () => { const v = Math.round(get()); r.value = v; o.textContent = v + unit; };
+  r.addEventListener('input', () => { held = held ?? {}; set(Number(r.value)); o.textContent = r.value + unit; });
+  r.addEventListener('change', () => { held = null; done(); sync(); });
+  sync();
+  return sync;
+}
+let held = null;                         // スライダー操作中の値（オイラー角の変換で他の軸が跳ねるのを防ぐ）
+const boneEuler = () => {
+  const n = selected && nodeOf(selected);
+  if (!n) return [0, 0, 0];
+  eu.setFromQuaternion(qa.fromArray(flip0(n.quaternion.toArray())), 'XYZ');
+  return [eu.x, eu.y, eu.z].map(deg);
+};
+let uiSync = [], expSync = [];
+function buildSliders() {
+  ['X（前後）', 'Y（ひねり）', 'Z（左右）'].forEach((name, i) => uiSync.push(slider($('poseRot'), name, -180, 180, () => boneEuler()[i], v => {
+    if (!selected || !modelHere()) return;
+    held.rot = held.rot ?? boneEuler();
+    held.rot[i] = v;
+    nodeOf(selected).quaternion.fromArray(flip0(qa.setFromEuler(eu.set(...held.rot.map(rad), 'XYZ')).toArray()));
+    syncModel(0);
+  }, '°')));
+  uiSync.push(slider($('poseRot'), '体の向き', -180, 180, () => (((live?.yaw ?? 0) + 180) % 360 + 360) % 360 - 180, v => {
+    if (!modelHere()) return;
+    live.yaw = v; holder.rotation.y = rad(v); syncModel(0);
+  }, '°'));
+  const relight = () => { applyLight(); invalidateAll(); };
+  uiSync.push(slider($('poseLook'), '光の向き', -180, 180, () => look.angle, v => { look.angle = v; applyLight(); }, '°', relight));
+  uiSync.push(slider($('poseLook'), '光の強さ', 0, 200, () => look.light, v => { look.light = v; applyLight(); }, '%', relight));
+  uiSync.push(slider($('poseLook'), '影の明るさ', 0, 100, () => look.amb, v => { look.amb = v; applyLight(); }, '%', relight));
+  uiSync.push(slider($('poseLook'), '遠近感', 5, 70, () => look.fov, v => {
+    const k = Math.tan(rad(camera.fov / 2)) / Math.tan(rad(v / 2));     // 写る大きさは保つ
+    camera.position.sub(orbit.target).multiplyScalar(k).add(orbit.target);
+    look.fov = camera.fov = v;
+    camera.updateProjectionMatrix(); orbit.update();
+  }, '°', invalidateAll));
+}
+const EXP_JA = {
+  happy: '喜び', angry: '怒り', sad: '悲しみ', relaxed: 'やすらぎ', surprised: '驚き', neutral: '標準',
+  blink: 'まばたき', blinkLeft: '左ウィンク', blinkRight: '右ウィンク', aa: '口 あ', ih: '口 い', ou: '口 う', ee: '口 え', oh: '口 お',
+};
+function buildExpressions() {
+  const box = $('poseExp'), order = Object.keys(EXP_JA);
+  box.innerHTML = ''; expSync = [];
+  const names = (vrm.expressionManager?.expressions ?? []).map(e => e.expressionName).filter(n => !/^look(Up|Down|Left|Right)$/.test(n));
+  names.sort((a, b) => (order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99));
+  names.forEach(n => expSync.push(slider(box, EXP_JA[n] ?? n, 0, 100, () => (live?.exp[n] ?? 0) * 100, v => {
+    if (!modelHere()) return;
+    live.exp[n] = v / 100;
+    vrm.expressionManager.setValue(n, v / 100);
+    syncModel(0);
+  }, '%')));
+  if (!names.length) box.textContent = 'このモデルには表情がありません';
+}
+function applyLight() {
+  const a = rad(look.angle);
+  sun.position.set(sin(a) * 3, 3, cos(a) * 3);
+  sun.intensity = PI * look.light / 100;
+  ambient.intensity = PI * look.amb / 100;
+}
+
+// ---------- 3D レイヤーへの描画 ----------
+// 描き直すコマを page.vdirty にためて、操作の合間に少しずつ描く
+let workT = null;
+function schedule(ms = 30) { clearTimeout(workT); workT = setTimeout(work, ms); }
+function invalidate(list) {              // 指定のコマと、影響を受ける補間のコマ
+  list.forEach(g => pages[Math.floor(g / N)]?.vdirty.add(g % N));
+  pages.forEach(pg => pg.pose.forEach((p, i) => { if (p === 'tween') pg.vdirty.add(i); }));
+  schedule();
+}
+function invalidateAll() {
+  pages.forEach(pg => { for (let i = 0; i < N; i++) pg.vdirty.add(i); });
+  schedule();
+}
+function capture(page, cell, pose) {     // pose を当てて、関節や床を写さずに 1 コマ描く
+  const g = page.vrm.getContext('2d'), x = cellX(cell), y = cellY(cell);
+  g.clearRect(x, y, SW, SH);
+  if (!pose || !vrm) return;
+  g.imageSmoothingQuality = 'high';
+  renderer.render(scene, camera);
+  g.drawImage(glCanvas, x, y, SW, SH);
+}
+// 撮影のために動かしたモデルと表示を、編集中の状態に戻す
+function withStage(fn) {
+  const keep = vrm && live ? readPose() : null, vis = holder?.visible;
+  if (vrm) { helpers.visible = false; holder.visible = true; }
+  try { fn(); } finally {
+    if (vrm) {
+      helpers.visible = true; holder.visible = vis;
+      if (keep) applyPose(keep);
+      renderer.render(scene, camera);
+    }
+  }
+}
+function work(budget = 14) {
+  const jobs = pages.flatMap((page, i) => [...page.vdirty].map(cell => ({ page, cell, g: i * N + cell })));
+  if (!jobs.length) return;
+  if (editing() || camMoving) { schedule(120); return; }
+  jobs.sort((a, b) => abs(a.g - here()) - abs(b.g - here()));   // 編集中のコマに近い順
+  const t0 = performance.now(), changed = new Set();
+  withStage(() => {
+    for (const { page, cell, g } of jobs) {
+      const pose = poseAt(g);
+      if (vrm && pose) { applyPose(pose); swayStale = true; }
+      capture(page, cell, pose);
+      page.vdirty.delete(cell); changed.add(page);
+      if (performance.now() - t0 > budget) break;
+    }
+  });
+  changed.forEach(pg => { pg.vver++; });
+  dirty = true;
+  if (pages.some(pg => pg.vdirty.size)) schedule();
+}
+// 再生・書き出しの前に、髪・服の揺れを含めて全コマを描き直す
+function bake() {
+  if (!vrm || editing()) return;
+  const list = cells3d();
+  work(Infinity);
+  if (!$('poseSway').checked || !swayStale || !list.length || !vrm.springBoneManager?.joints.size) return;
+  const dt = 1 / getFps(), step4 = () => { for (let i = 0; i < 4; i++) syncModel(dt / 4); };
+  withStage(() => {
+    // 毎回同じ結果になるよう初期状態から始め、助走させてから撮る
+    applyPose(poseAt(list[0]));
+    vrm.springBoneManager.reset();
+    if (loopOn() && list.length > 1) {
+      for (let lap = 0; lap < Math.ceil(16 / list.length) + 1; lap++) list.forEach(g => { applyPose(poseAt(g)); step4(); });
+    } else for (let i = 0; i < getFps(); i++) step4();
+    list.forEach(g => {
+      const { page, cell } = cellOf(g), pose = poseAt(g);
+      applyPose(pose); step4();
+      capture(page, cell, pose);
+    });
+  });
+  pages.forEach(pg => { pg.vver++; });
+  swayStale = false;
+  dirty = true;
+}
+
+// ---------- 拡大表示とオニオンスキン ----------
+const tint = document.createElement('canvas');
+tint.width = SW; tint.height = SH;
+const ghostSet = () => ({ show: $('poseOnion').checked, prev: Number($('onionPrev').value), next: Number($('onionNext').value), alpha: $('onionAlpha').value / 100, color: $('onionColor').checked, keys: $('onionKeys').checked, wrap: $('onionLoop').checked });
+// 前後のコマの一覧（近い順）。3D のコマが対象で、3D も絵もないコマは飛ばす
+function ghostsOf(dir, count, o) {
+  const T = total(), res = [];
+  for (let k = 1; k < T && res.length < count; k++) {
+    let g = here() + dir * k;
+    if (g < 0 || g >= T) { if (!o.wrap) break; g = (g + T) % T; if (g === here()) break; }
+    const p = poseCell(g);
+    if (o.keys ? isKey(p) : hasContent(g)) res.push(g);
+  }
+  return res;
+}
+let backKey = '';
+function drawBack() {
+  const o = ghostSet(), hide = !o.show || camMoving;
+  const key = [here(), hide, JSON.stringify(o), showBg(), showPaint(), showVrm(), pages.map(p => `${p.ver}.${p.vver}`)].join();
+  if (key === backKey) return;
+  backKey = key;
+  bctx.fillStyle = '#fff'; bctx.fillRect(0, 0, RW, RH);
+  if (showBg()) bctx.drawImage(paint.bg, cellX(active), cellY(active), SW, SH, 0, 0, RW, RH);
+  if (hide) return;
+  const list = [...ghostsOf(-1, o.prev, o).map((g, i) => [g, i, '#ff2d2d']), ...ghostsOf(1, o.next, o).map((g, i) => [g, i, '#1e6bff'])];
+  list.sort((a, b) => b[1] - a[1]).forEach(([g, i, color]) => {      // 遠いコマから描く
+    const { page, cell } = cellOf(g), t = tint.getContext('2d');
+    t.globalCompositeOperation = 'source-over';
+    t.clearRect(0, 0, SW, SH);
+    t.drawImage(page.pose[cell] ? page.vrm : page, cellX(cell), cellY(cell), SW, SH, 0, 0, SW, SH);
+    if (o.color) { t.globalCompositeOperation = 'source-atop'; t.globalAlpha = 0.65; t.fillStyle = color; t.fillRect(0, 0, SW, SH); t.globalAlpha = 1; }
+    bctx.globalAlpha = o.alpha * 0.6 ** i;
+    bctx.drawImage(tint, 0, 0, RW, RH);
+  });
+  bctx.globalAlpha = 1;
+}
+function drawFront() {
+  const w = view.clientWidth, h = view.clientHeight, dpr = devicePixelRatio || 1;
+  if (front.width !== Math.round(w * dpr) || front.height !== Math.round(h * dpr)) { front.width = Math.round(w * dpr); front.height = Math.round(h * dpr); }
+  fctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  fctx.clearRect(0, 0, w, h);
+  if (showPaint()) fctx.drawImage(paint, cellX(active), cellY(active), SW, SH, 0, 0, w, h);
+  if (!modelHere() || !$('poseJoints').checked) return;
+  fctx.lineWidth = 1.5; fctx.strokeStyle = '#fff';
+  for (const [b] of BONES) {
+    const n = nodeOf(b);
+    if (!n) continue;
+    const { x, y } = screenOf(n);
+    fctx.fillStyle = b === selected ? '#ff8a3d' : b.startsWith('left') ? '#1e88e5' : b.startsWith('right') ? '#e53935' : '#43a047';
+    fctx.beginPath();
+    if (IK[b] || b === 'hips') fctx.rect(x - 6, y - 6, 12, 12); else fctx.arc(x, y, 4.5, 0, 7);
+    fctx.fill(); fctx.stroke();
+  }
+}
+let lastT = 0;
+function frame(now) {
+  if (!on) return;
+  const dt = min(0.05, max(0, (now - lastT) / 1000));
+  lastT = now;
+  drawBack();
+  if (vrm) {
+    if (modelHere()) syncModel(dt);
+    renderer.render(scene, camera);
+  }
+  drawFront();
+  requestAnimationFrame(frame);
+}
+
+// ---------- カメラ ----------
+function frameCamera(kind, angle) {
+  if (!vrm) return;
+  const dir = camera.position.clone().sub(orbit.target), dist = dir.length();
+  if (angle !== undefined) dir.set(sin(rad(angle)), 0, cos(rad(angle))).multiplyScalar(dist);
+  if (kind) {
+    const [y, h] = { body: [modelH * 0.52, modelH * 1.2], upper: [modelH * 0.76, modelH * 0.62], face: [(headY + modelH) / 2, (modelH - headY) * 1.7] }[kind];
+    orbit.target.set(0, y, 0);
+    dir.setLength(h / 2 / Math.tan(rad(camera.fov / 2)));
+  }
+  camera.position.copy(orbit.target).add(dir);
+  orbit.update();
+  invalidateAll();
+}
+view.parentElement.querySelectorAll('[data-cam]').forEach(b => { b.onclick = () => frameCamera(null, Number(b.dataset.cam)); });
+view.parentElement.querySelectorAll('[data-fit]').forEach(b => { b.onclick = () => frameCamera(b.dataset.fit); });
+
+// ---------- 画面の同期 ----------
+function syncUi() {
+  if (!on) return;
+  const p = paint.pose[active];
+  $('poseHere').checked = !!p;
+  $('poseKeyState').textContent = !p ? '3D なし' : isKey(p) ? '◆ キー' : '◇ 補間';
+  $('poseAddKey').disabled = !vrm || p !== 'tween';
+  $('poseDelKey').disabled = !isKey(p) || cells3d().filter(g => isKey(poseCell(g))).length < 2;
+  $('posePaste').disabled = !clip || !vrm;
+  $('poseMsg').style.display = modelHere() ? 'none' : '';
+  $('poseMsgText').textContent = loading ? '読み込み中…' : !vrm ? 'VRM ファイルをここにドロップ' : 'このコマには 3D がありません';
+  $('poseMsgBtn').textContent = !vrm ? 'VRM を開く' : 'このコマに 3D を出す';
+  $('poseMsgBtn').disabled = loading;
+  if (vrm) { uiSync.forEach(f => f()); expSync.forEach(f => f()); }
+}
+// 編集中のコマ・ページ・履歴が変わったとき、モデルを合わせる
+function cellChanged() {
+  if (!on) return;
+  drag = null; held = null;
+  if (vrm) {
+    const p = poseAt(here());
+    holder.visible = !!p && showVrm();
+    if (p) applyPose(p);
+    if (p && selected) gizmo.attach(nodeOf(selected)); else gizmo.detach();
+  }
+  syncUi();
+}
+
+// ---------- モードの切り替え ----------
+async function setMode(m) {
+  const next = m === 'pose';
+  if (next === on) return;
+  if (!next) bake();
+  on = next;
+  document.body.classList.toggle('posing', on);
+  $('modeDraw').classList.toggle('on', !on); $('modePose').classList.toggle('on', on);
+  if (!on) { dirty = true; return; }
+  if (camOn()) stopCam();
+  cellChanged();
+  lastT = performance.now();
+  requestAnimationFrame(frame);
+  await loadLibs();
+}
+$('modeDraw').onclick = () => setMode('draw');
+$('modePose').onclick = () => setMode('pose');
+
+let libs = null;
+const loadLibs = () => (libs ??= initLibs().catch(err => {
+  libs = null;
+  console.error(err);
+  status('3D 機能を始められませんでした。インターネット接続を確認して、もう一度「3D ポーズ」を押してください。（' + err.message + '）');
+  return false;
+}));
+async function initLibs() {
+  status('3D 機能を読み込み中…');
+  [THREE, { OrbitControls }, { TransformControls }, { GLTFLoader }, { VRMLoaderPlugin, VRMUtils }] = await Promise.all([
+    import('three'),
+    import('three/addons/controls/OrbitControls.js'),
+    import('three/addons/controls/TransformControls.js'),
+    import('three/addons/loaders/GLTFLoader.js'),
+    import('@pixiv/three-vrm'),
+  ]);
+  renderer = new THREE.WebGLRenderer({ canvas: glCanvas, alpha: true, antialias: true });
+  renderer.setPixelRatio(1);
+  renderer.setSize(RW, RH, false);       // 表示と焼き込みを同じ大きさで描き、見た目を一致させる
+  renderer.setClearColor(0, 0);
+  qa = new THREE.Quaternion(); qb = new THREE.Quaternion(); eu = new THREE.Euler();
+  ray = new THREE.Raycaster(); restHip = new THREE.Vector3(0, 1, 0);
+  scene = new THREE.Scene();
+  camera = new THREE.PerspectiveCamera(look.fov, RW / RH, 0.05, 200);
+  camera.position.set(0, 1, 5);
+  orbit = new OrbitControls(camera, glCanvas);
+  orbit.target.set(0, 1, 0); orbit.update();
+  sun = new THREE.DirectionalLight(0xffffff); ambient = new THREE.AmbientLight(0xffffff);
+  holder = new THREE.Group();            // 体の向きを付ける入れ物
+  helpers = new THREE.Group();           // 焼き込みに写さないもの
+  grid = new THREE.GridHelper(4, 16, 0x888888, 0xbbbbbb);
+  grid.visible = $('poseGrid').checked;
+  gizmo = new TransformControls(camera, glCanvas);
+  gizmo.setMode('rotate'); gizmo.setSpace('local'); gizmo.setSize(0.7);
+  helpers.add(grid, gizmo.getHelper());
+  scene.add(sun, sun.target, ambient, holder, helpers);
+  applyLight();
+  let camT;
+  // カメラが動いている間はオニオンスキンを隠し、止まったら全コマを描き直す
+  orbit.addEventListener('change', () => {
+    camMoving = true;
+    clearTimeout(camT);
+    camT = setTimeout(() => { camMoving = false; invalidateAll(); }, 200);
+  });
+  gizmo.addEventListener('dragging-changed', e => { orbit.enabled = !e.value; if (!e.value) commit(); });
+  gizmo.addEventListener('objectChange', () => syncModel(0));
+  loader = new GLTFLoader();
+  loader.register(parser => new VRMLoaderPlugin(parser));
+  buildSliders();
+  status('');
+  return true;
+}
+
+// ---------- VRM 読込 ----------
+let loading = false;
+async function loadVrm(file) {
+  if (!file || loading) return;
+  loading = true; syncUi();
+  try {
+    if (!await loadLibs()) return;
+    status('');
+    const gltf = await loader.parseAsync(await file.arrayBuffer(), '');
+    const next = gltf.userData.vrm;
+    if (!next?.humanoid) throw new Error('VRM の情報が見つかりません');
+    VRMUtils.removeUnnecessaryVertices(gltf.scene);
+    VRMUtils.combineSkeletons(gltf.scene);
+    VRMUtils.rotateVRM0(next);
+    next.scene.traverse(o => { o.frustumCulled = false; });   // 大きく動かすと誤って消えるのを防ぐ
+    const first = !vrm;
+    if (vrm) { gizmo.detach(); holder.remove(vrm.scene); VRMUtils.deepDispose(vrm.scene); }
+    drag = null; held = null; live = null; selected = null;
+    vrm = next;
+    isVrm0 = vrm.meta?.metaVersion === '0';
+    holder.rotation.y = 0; holder.visible = true;
+    holder.add(vrm.scene);
+    restHip.copy(nodeOf('hips').position);
+    holder.updateMatrixWorld(true);
+    modelH = max(0.1, new THREE.Box3().setFromObject(vrm.scene).max.y);
+    headY = nodeOf('head') ? wpos(nodeOf('head')).y : modelH * 0.87;
+    $('poseBone').replaceChildren(...BONES.filter(([b]) => nodeOf(b)).map(([b, ja]) => new Option(ja, b)));
+    buildExpressions();
+    const m = vrm.meta ?? {}, by = m.authors?.join('、') || m.author;
+    $('poseModel').textContent = `${m.name || m.title || file.name}${by ? `（作者: ${by}）` : ''}`;
+    // まだ 3D のコマがなければ、今のページに立ちポーズで出す
+    if (!cells3d().length) {
+      pushUndo('pose');
+      paint.pose = paint.pose.map((_, i) => (i === active ? POSES['立ち']() : 'tween'));
+    }
+    if (first && !camLoaded) frameCamera('body', 0);
+    invalidateAll();
+  } catch (err) {
+    console.error(err);
+    status('VRM を読み込めませんでした: ' + err.message);
+  } finally {
+    loading = false;
+    cellChanged();
+  }
+}
+const openVrm = () => $('poseVrm').click();
+$('poseOpen').onclick = openVrm;
+$('poseVrm').onchange = () => { loadVrm($('poseVrm').files[0]); $('poseVrm').value = ''; };
+$('poseMsgBtn').onclick = () => { if (vrm) toggleHere(true); else openVrm(); };
+view.addEventListener('dragover', e => e.preventDefault());
+view.addEventListener('drop', e => {
+  e.preventDefault();
+  const f = e.dataTransfer.files[0];
+  if (!f) return;
+  if (/\.vrm$/i.test(f.name)) loadVrm(f);
+  else if (isVideo(f)) loadVideo(f);
+  else loadBg(f, active);
+});
+
+// ---------- コマごとの 3D・キーの操作 ----------
+// 選んだコマの 3D を出す / 消す
+function toggleHere(show) {
+  if (!vrm || !!paint.pose[active] === show) { syncUi(); return; }
+  if (show) setPose(clip && !cells3d().length ? clip : nearestPose());
+  else {
+    const keep = poseAt(here());
+    pushUndo('pose');
+    paint.pose[active] = null;
+    fixKeys(keep);
+    invalidate([here()]); cellChanged();
+  }
+}
+// いちばん近い 3D のコマのポーズ（なければ立ち）
+function nearestPose() {
+  const list = cells3d();
+  return list.length ? poseAt(list.reduce((a, b) => (abs(b - here()) < abs(a - here()) ? b : a))) : POSES['立ち']();
+}
+$('poseHere').onchange = () => toggleHere($('poseHere').checked);
+$('posePage').onclick = () => {
+  if (!vrm) return;
+  const base = nearestPose();
+  changeCells([...Array(N).keys()].map(i => pageIdx * N + i), g => poseCell(g) ?? 'tween');
+  if (!cells3d().some(g => isKey(poseCell(g)))) paint.pose[active] = clone(base);
+  invalidateAll(); cellChanged();
+};
+$('poseClear').onclick = () => {
+  const list = cells3d();
+  if (!list.length || !confirm('すべてのコマの 3D を消しますか？（絵と背景は残ります）')) return;
+  changeCells(list, () => null);
+  invalidateAll(); cellChanged();
+};
+const addKey = () => { if (vrm && paint.pose[active] === 'tween') commit(); };
+function delKey() {
+  if ($('poseDelKey').disabled) return;
+  pushUndo('pose');
+  paint.pose[active] = 'tween';
+  invalidate([here()]); cellChanged();
+}
+$('poseAddKey').onclick = addKey;
+$('poseDelKey').onclick = delKey;
+$('poseCopy').onclick = () => { if (modelHere()) { clip = readPose(); syncUi(); } };
+$('posePaste').onclick = () => { if (clip && vrm) setPose(clip); };
+$('poseMirror').onclick = () => {
+  if (!modelHere()) return;
+  const p = readPose(), m = { ...p, b: {}, hip: [-p.hip[0], p.hip[1], p.hip[2]], yaw: -p.yaw };
+  for (const [b, [x, y, z, w]] of Object.entries(p.b)) m.b[b.replace(/^(left|right)/, s => (s === 'left' ? 'right' : 'left'))] = [x, -y, -z, w];
+  setPose(m);
+};
+$('poseReset').onclick = () => {
+  if (!selected || !modelHere()) return;
+  nodeOf(selected).quaternion.identity();
+  if (selected === 'hips') nodeOf('hips').position.copy(restHip);
+  syncModel(0); commit();
+};
+function button(parent, text, fn, title = '') {
+  const b = document.createElement('button');
+  b.textContent = text; b.title = title; b.onclick = fn;
+  $(parent).appendChild(b);
+}
+const keepLook = p => ({ ...p, yaw: live?.yaw ?? 0, exp: { ...live?.exp } });   // 向きと表情は残す
+for (const name in POSES) button('poseTpl', name, () => { if (modelHere()) setPose(keepLook(POSES[name]())); });
+// 3D を出しているすべてのコマに動きを付ける
+function fillAll(fn) {
+  const list = cells3d();
+  if (!vrm || !list.length) return;
+  changeCells(list, g => fn(list.indexOf(g), list.length));
+  invalidateAll(); cellChanged();
+}
+for (const name in MOTIONS) button('poseMotion', name, () => fillAll((i, n) => keepLook(MOTIONS[name]((i * max(1, Math.round(n / 8)) / n) % 1))));
+button('poseMotion', 'その場で一回転', () => {
+  if (!modelHere()) return;
+  const base = readPose();
+  fillAll((i, n) => ({ ...base, yaw: base.yaw + i * 360 / n }));
+}, '今のポーズのまま向きだけを変える（8 コマなら 8 方向のスプライト）');
+[['left', 'poseHandL'], ['right', 'poseHandR']].forEach(([side, id]) => {
+  $(id).append(new Option('選ぶ…', ''), ...Object.keys(HANDS).map(n => new Option(n, n)));
+  $(id).onchange = () => { if ($(id).value && modelHere()) setHand(side, $(id).value); $(id).value = ''; };
+});
+$('poseGrid').onchange = () => { if (grid) grid.visible = $('poseGrid').checked; };
+$('poseLoop').onchange = () => { invalidateAll(); cellChanged(); };
+$('poseSway').onchange = () => { vrm?.springBoneManager?.reset(); invalidateAll(); };
+
+// ---------- 絵に変換・スプライトシート ----------
+$('poseToPaint').onclick = () => {
+  const list = cells3d();
+  if (!vrm || !list.length) return;
+  if (!confirm(`3D を出している ${list.length} コマを「絵」に変えます。消しゴムで直せるようになりますが、ポーズは編集できなくなります。`)) return;
+  bake();
+  pages.filter(pg => pg.pose.some(Boolean)).forEach(pg => {
+    pushUndo('all', pg);
+    const g = pg.getContext('2d');
+    g.save();
+    g.globalCompositeOperation = 'destination-over';     // 描いてある線の下に入れる
+    g.drawImage(pg.vrm, 0, 0);
+    g.restore();
+    pg.pose.fill(null);
+    pg.vrm.getContext('2d').clearRect(0, 0, W, H);
+    pg.vdirty.clear(); pg.vver++;
+    touch(pg);
+  });
+  cellChanged();
+  setMode('draw');
+};
+$('poseSheet').onclick = async () => {
+  const targets = pages.map((pg, i) => [pg, i]).filter(([pg]) => pg.pose.some(Boolean));
+  if (!vrm || !targets.length) return;
+  bake();
+  for (const [pg, i] of targets) {
+    const blob = await new Promise(r => pg.vrm.toBlob(r, 'image/png'));
+    download(blob, `vrm_sprite_page${i + 1}.png`);
+    await new Promise(r => setTimeout(r, 300));          // 続けて保存すると取りこぼすことがある
+  }
+};
+
+// ---------- ポーズデータの保存・読込 ----------
+let camLoaded = false;
+$('poseSave').onclick = () => {
+  if (!cells3d().length) { status('保存するポーズがありません'); return; }
+  const d = {
+    app: 'manabi-pose', version: 1, model: $('poseModel').textContent, loop: loopOn(), sway: $('poseSway').checked, look,
+    cam: { pos: camera.position.toArray(), target: orbit.target.toArray() },
+    poses: pages.flatMap(pg => pg.pose),
+  };
+  download(new Blob([JSON.stringify(d)], { type: 'application/json' }), 'pose.json');
+};
+const nums = (a, n) => Array.isArray(a) && a.length === n && a.every(Number.isFinite);
+function cleanPose(p) {                  // 読み込んだ値を確かめ、使えるものだけを残す
+  if (p === 'tween') return p;
+  if (!p || typeof p !== 'object') return null;
+  const r = emptyPose();
+  for (const b of ALL_BONES) if (nums(p.b?.[b], 4) && Math.hypot(...p.b[b]) > 0.01) r.b[b] = qa.fromArray(p.b[b]).normalize().toArray();
+  if (nums(p.hip, 3)) r.hip = p.hip;
+  if (Number.isFinite(p.yaw)) r.yaw = p.yaw;
+  for (const [k, v] of Object.entries(p.exp ?? {})) if (Number.isFinite(v)) r.exp[k] = clamp(v, 0, 1);
+  return r;
+}
+$('poseLoad').onclick = () => $('poseFile').click();
+$('poseFile').onchange = async () => {
+  const f = $('poseFile').files[0];
+  $('poseFile').value = '';
+  if (!f || !await loadLibs()) return;
+  try {
+    const d = JSON.parse(await f.text());
+    if (d.app !== 'manabi-pose' || !Array.isArray(d.poses)) throw new Error('このページで保存したポーズデータではありません');
+    const poses = d.poses.slice(0, MAX_PAGES * N).map(cleanPose);
+    while (poses.length && !poses[poses.length - 1]) poses.pop();
+    if (!poses.some(isKey)) throw new Error('ポーズが入っていません');
+    while (total() < poses.length) pages.push(newPage());
+    pages.forEach((pg, i) => { pushUndo('pose', pg); pg.pose = Array.from({ length: N }, (_, c) => poses[i * N + c] ?? null); });
+    $('poseLoop').checked = d.loop !== false;
+    $('poseSway').checked = d.sway !== false;
+    for (const [k, lo, hi] of [['angle', -180, 180], ['light', 0, 200], ['amb', 0, 100], ['fov', 5, 70]]) if (Number.isFinite(d.look?.[k])) look[k] = clamp(d.look[k], lo, hi);
+    camera.fov = look.fov; camera.updateProjectionMatrix(); applyLight();
+    if (nums(d.cam?.pos, 3) && nums(d.cam?.target, 3)) { camera.position.fromArray(d.cam.pos); orbit.target.fromArray(d.cam.target); orbit.update(); camLoaded = true; }
+    updatePager(); invalidateAll(); cellChanged();
+    status(vrm ? 'ポーズを読み込みました' : `ポーズを読み込みました。モデル${typeof d.model === 'string' && d.model ? `「${d.model}」` : ''}を開いてください`);
+  } catch (err) {
+    status('ポーズを読み込めませんでした: ' + err.message);
+  }
+};
+
+// ---------- 絵を描く側から呼ばれるもの ----------
+pose3d = {
+  cellChanged, bake, poseAt, fixKeys, invalidateAll,
+  hasModel: () => !!vrm,
+  // 補間のコマを今の形のままキーにする（並べ替えで形が変わらないように）
+  freeze(g) { if (vrm && poseCell(g) === 'tween') pages[Math.floor(g / N)].pose[g % N] = clone(poseAt(g)); },
+  // 3D モードのキー操作。処理したら true
+  key(e) {
+    if (!on) return false;
+    if (editing()) { e.preventDefault(); return true; }
+    if (e.ctrlKey || e.altKey) return false;
+    if (e.code === 'KeyK') { addKey(); return true; }
+    if (e.code === 'KeyO') { $('poseOnion').checked = !$('poseOnion').checked; return true; }
+    if (e.code === 'Delete' && e.shiftKey) { e.preventDefault(); delKey(); return true; }
+    return ['KeyP', 'KeyE', 'KeyC'].includes(e.code);    // 描く道具のキーは効かせない
+  },
+};
+}
 </script>
 </body>
 </html>
