@@ -56,6 +56,7 @@
   .toolbar { gap: 10px; margin-top: 10px; }
   .toolbar .group { display: flex; gap: 6px; align-items: center; padding: 4px 10px; background: #1b1d22; border-radius: 8px; }
   .stack { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+  .homeLink { color: var(--muted); font-size: 13px; }
   .wide { width: 100%; }
   .num { min-width: 2ch; text-align: right; color: var(--muted); }
   .badge.strong { color: var(--fg); background: #3a3e47; font-size: 13px; }
@@ -115,6 +116,7 @@
   .strip .th.key3d::after, .strip .th.tween3d::after { position: absolute; right: 2px; top: 2px; font-size: 11px; line-height: 1; color: #d9480f; }
   .strip .th.key3d::after { content: "◆"; }
   .strip .th.tween3d::after { content: "◇"; }
+  [hidden] { display: none !important; }
 </style>
 <!-- 3D ポーズ用のライブラリ。「3D ポーズ」を使うときだけ読み込まれる -->
 <script type="importmap">
@@ -131,6 +133,8 @@
 <header>
   <h1>2×4 お絵かきパラパラ</h1>
   <span class="sub">最大 5 ページ・40 コマ</span>
+<a id="homeNav" href="/" hidden style="margin-left:auto;float:right;color:inherit;font-size:13px">← マナビアニメのホーム</a>
+<script>fetch('/api/me').then(r => r.ok ? r.json() : null).then(me => { if (me && typeof me.admin === 'boolean') document.getElementById('homeNav').hidden = false; }).catch(() => {});</script>
 </header>
 <main>
   <!-- ===== 作画エリア ===== -->
@@ -308,6 +312,15 @@
       <button id="uploadBtn" class="wide" title="WebM を作って Google ドライブのフォルダにアップロード">☁ ドライブにアップロード</button>
     </div>
     <span class="status" id="uploadStatus"></span>
+    <div id="workBox" hidden>
+      <h2 style="margin-top:14px">☁ 作品</h2>
+      <div class="stack">
+        <label class="col">作品の名前 <input type="text" id="workTitle" maxlength="60" placeholder="無題"></label>
+      </div>
+      <div class="bar"><button id="workSaveBtn" class="primary wide" title="全ページの絵と背景を保存し、動画(WebM)も作って保存します。あとで続きから編集できます">☁ 作品を保存</button></div>
+      <div class="bar"><a href="/" class="homeLink">作品の一覧へ</a></div>
+      <span class="status" id="workStatus"></span>
+    </div>
   </section>
 
   <!-- ===== 機能パネル ===== -->
@@ -557,7 +570,10 @@ document.getElementById('delPageBtn').onclick = deletePage;
 
 // ---------- 元に戻す / やり直し ----------
 const MAX_UNDO = 30;
-const layerCtx = (page, layer) => (layer === 'bg' ? page.bg : page).getContext('2d');
+const layerCtx = (page, layer) => (layer === 'paint' ? page : page[layer]).getContext('2d');
+// 保存した作品を開いた直後など、モデルがなく 3D を描き直せない間は、3D レイヤーの画像もそのまま扱う
+const keepsVrmImage = () => !pose3d?.hasModel() && pages.some(p => p.hasImg);
+const imageLayers = () => (keepsVrmImage() ? ['paint', 'bg', 'vrm'] : ['paint', 'bg']);
 // layer ごとの保存対象。3D は画像ではなくポーズ（数値）だけを残し、戻したときに描き直す
 const UNDO_LAYERS = {
   paint: { layers: ['paint'] },
@@ -570,7 +586,8 @@ const undoEntry = (page, layers, pose) => ({
   layers, data: layers.map(l => layerCtx(page, l).getImageData(0, 0, W, H)), pose: pose ? JSON.stringify(page.pose) : null,
 });
 function pushUndo(layer = 'paint', page = paint) {
-  page.undo.push(undoEntry(page, UNDO_LAYERS[layer].layers, UNDO_LAYERS[layer].pose));
+  const { layers, pose } = UNDO_LAYERS[layer];
+  page.undo.push(undoEntry(page, pose && keepsVrmImage() ? [...layers, 'vrm'] : layers, pose));
   if (page.undo.length > MAX_UNDO) page.undo.shift();
   page.redo.length = 0;
 }
@@ -1059,13 +1076,13 @@ function render() {
 const cellOf = g => ({ page: pages[Math.floor(g / N)], cell: g % N });
 function getFrame(g) {
   const { page, cell } = cellOf(g);
-  const f = ['paint', 'bg'].map(l => layerCtx(page, l).getImageData(cellX(cell), cellY(cell), SW, SH));
+  const f = imageLayers().map(l => layerCtx(page, l).getImageData(cellX(cell), cellY(cell), SW, SH));
   f.pose = page.pose[cell];
   return f;
 }
 function putFrame(g, f) {
   const { page, cell } = cellOf(g);
-  ['paint', 'bg'].forEach((l, k) => layerCtx(page, l).putImageData(f[k], cellX(cell), cellY(cell)));
+  imageLayers().forEach((l, k) => layerCtx(page, l).putImageData(f[k], cellX(cell), cellY(cell)));
   page.pose[cell] = f.pose;
   touch(page);
 }
@@ -1097,7 +1114,7 @@ function deleteFrame(g) {
   for (let pg = Math.floor(g / N); pg < pages.length; pg++) pushUndo('both', pages[pg]);
   for (let k = g + 1; k < T; k++) putFrame(k - 1, getFrame(k));
   const { page, cell } = cellOf(T - 1);
-  ['paint', 'bg'].forEach(l => layerCtx(page, l).clearRect(cellX(cell), cellY(cell), SW, SH));
+  imageLayers().forEach(l => layerCtx(page, l).clearRect(cellX(cell), cellY(cell), SW, SH));
   page.pose[cell] = null;
   touch(page);
   pose3d?.fixKeys(keep);
@@ -1213,7 +1230,7 @@ function hasContent(g) {
     page.cache = { ver: page.ver, paint: cellsFilled(page), bg: cellsFilled(page.bg) };
   }
   return (showPaint() && page.cache.paint[cell]) || (showBg() && page.cache.bg[cell])
-    || (showVrm() && !!page.pose[cell] && !!pose3d?.hasModel());
+    || (showVrm() && !!page.pose[cell] && (!!page.hasImg || !!pose3d?.hasModel()));
 }
 // 再生するコマの通し番号の一覧
 // trim = true なら 1 コマ目から最後に描いたコマまで（途中の空のコマも含める）
@@ -1419,6 +1436,93 @@ document.getElementById('uploadBtn').onclick = async () => {
   }
 };
 
+// ---------- 作品の保存と読み込み(マナビアニメのサーバーで開いたとき) ----------
+// ?work=<作品ID>[&owner=<利用者ID>][&copy=1] で開くと、その作品の続きを編集する(copy=1 は自分の作品として複製)
+const work = { id: null, owner: null, base: undefined };
+const workStatus = document.getElementById('workStatus');
+const ownerQ = () => (work.owner ? `owner=${encodeURIComponent(work.owner)}` : '');
+const loadImage = src => new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = () => rej(new Error('絵を読み込めません')); im.src = src; });
+const layerUsed = layer => cellsFilled(layer).some(Boolean);
+
+async function openWork(id, owner, copy) {
+  workStatus.textContent = '作品を読み込んでいます…';
+  const r = await fetch(`/api/works/${encodeURIComponent(id)}${owner ? `?owner=${encodeURIComponent(owner)}` : ''}`);
+  if (r.status === 401) { location.href = `/login.html?next=${encodeURIComponent(location.pathname + location.search)}`; return; }
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `作品を開けません（${r.status}）`);
+  const p = await r.json(), meta = await (await fetch('/api/works')).json().then(l => [...l.mine, ...l.others].find(w => w.id === id && (owner ? w.owner === owner : w.mine)));
+  const fresh = [];
+  for (const pg of p.pages.slice(0, MAX_PAGES)) {
+    const c = newPage();
+    if (pg.bg) c.bg.getContext('2d').drawImage(await loadImage(pg.bg), 0, 0, W, H);
+    if (pg.paint) c.getContext('2d').drawImage(await loadImage(pg.paint), 0, 0, W, H);
+    if (pg.vrm && pg.pose) {
+      c.vrm.getContext('2d').drawImage(await loadImage(pg.vrm), 0, 0, W, H);
+      c.pose = pose3d.cleanPoses(pg.pose);
+      c.hasImg = true;
+    }
+    fresh.push(c);
+  }
+  pages.splice(0, pages.length, ...fresh);
+  if (p.stage) pose3d.setStage(p.stage);
+  fpsInput.value = p.fps; document.getElementById('pingpong').checked = Boolean(p.pingpong); document.getElementById('skipEmpty').checked = p.skipEmpty !== false;
+  active = 0; step = 0; current = 0; goPage(0);
+  document.getElementById('workTitle').value = (meta?.title ?? p.title ?? '') + (copy ? '（複製）' : '');
+  if (copy) { work.id = null; work.owner = null; work.base = undefined; history.replaceState(null, '', location.pathname); }
+  else { work.id = id; work.owner = owner || null; work.base = meta?.updatedAt; }
+  workStatus.textContent = copy ? '複製しました。保存すると、自分の新しい作品になります' : `「${document.getElementById('workTitle').value}」を開きました`;
+}
+
+/** 一覧に出す絵: 最初のコマ */
+function thumbOf(list) {
+  const t = document.createElement('canvas'); t.width = SW; t.height = SH;
+  const g = t.getContext('2d'), f = list[0] ?? 0, page = pages[Math.floor(f / N)], cell = f % N;
+  g.fillStyle = '#fff'; g.fillRect(0, 0, SW, SH);
+  g.drawImage(page.bg, cellX(cell), cellY(cell), SW, SH, 0, 0, SW, SH);
+  g.drawImage(page.vrm, cellX(cell), cellY(cell), SW, SH, 0, 0, SW, SH);
+  g.drawImage(page, cellX(cell), cellY(cell), SW, SH, 0, 0, SW, SH);
+  return t.toDataURL('image/png');
+}
+
+let savingWork = false;
+document.getElementById('workSaveBtn').onclick = async () => {
+  if (savingWork || recording) return;
+  const list = playlist(true);
+  if (!list.length) { workStatus.textContent = '描かれたコマがありません'; return; }
+  savingWork = true;
+  try {
+    workStatus.textContent = '作品をまとめています…';
+    pose3d?.bake();
+    const with3d = pages.some(c => c.pose.some(Boolean));
+    const body = {
+      title: document.getElementById('workTitle').value, fps: getFps(), frames: list.length,
+      pingpong: document.getElementById('pingpong').checked, skipEmpty: document.getElementById('skipEmpty').checked,
+      pages: pages.map(c => ({ paint: layerUsed(c) ? c.toDataURL('image/png') : null, bg: layerUsed(c.bg) ? c.bg.toDataURL('image/webp', 0.9) : null,
+        ...(c.pose.some(Boolean) ? { vrm: c.vrm.toDataURL('image/png'), pose: c.pose } : {}) })),
+      ...(with3d ? { stage: pose3d.getStage() } : {}),
+      thumb: thumbOf(list),
+    };
+    const q = [ownerQ(), work.id ? `base=${work.base}` : ''].filter(Boolean).join('&');
+    workStatus.textContent = '保存しています…';
+    let r = await fetch(`/api/works/${work.id ?? 'new'}${q ? '?' + q : ''}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    if (r.status === 401) throw new Error('ログインの期限が切れました。別のタブでログインし直してから、もう一度保存してください');
+    let meta = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(meta.error || `保存できませんでした（${r.status}）`);
+    work.id = meta.id; work.base = meta.updatedAt;
+    if (!new URLSearchParams(location.search).get('work')) history.replaceState(null, '', `${location.pathname}?work=${meta.id}${work.owner ? `&${ownerQ()}` : ''}`);
+    workStatus.textContent = '動画（WebM）を作っています…';
+    const v = await makeWebm();
+    if (v) {
+      r = await fetch(`/api/works/${meta.id}/video${work.owner ? `?${ownerQ()}` : ''}`, { method: 'PUT', headers: { 'Content-Type': 'video/webm' }, body: v.blob });
+      if (!r.ok) throw new Error(`絵は保存しましたが、動画を保存できませんでした: ${(await r.json().catch(() => ({}))).error || r.status}`);
+    }
+    workStatus.textContent = `保存しました（${new Date().toLocaleTimeString()}）`;
+  } catch (err) {
+    workStatus.textContent = err.message;
+  } finally {
+    savingWork = false;
+  }
+};
+
 // ---------- キーボード ----------
 document.addEventListener('keydown', e => {
   if (e.target.tagName === 'INPUT' && e.target.type !== 'checkbox' && e.target.type !== 'range') return;
@@ -1444,6 +1548,13 @@ document.addEventListener('keydown', e => {
 pages.push(newPage());
 goPage(0);
 play();
+// サーバー(マナビアニメ)で開いたときだけ、作品の保存を出す。ファイルを直接開いたとき・お試し版では出さない
+fetch('/api/me').then(r => r.ok ? r.json() : null).then(async me => {
+  if (!me || typeof me.admin !== 'boolean') return;
+  document.getElementById('workBox').hidden = false;
+  const qs = new URLSearchParams(location.search), id = qs.get('work');
+  if (id) await openWork(id, qs.get('owner'), qs.get('copy') === '1');
+}).catch(err => { workStatus.textContent = err.message; });
 </script>
 
 <script>
@@ -1453,7 +1564,7 @@ play();
 //  page.pose の中身: null = 3D なし / 'tween' = 前後のキーから補間 / {b,hip,yaw,exp} = キー
 //  ライブラリは「3D ポーズ」を初めて使うときに読み込む。
 // ====================================================================
-{
+(() => {
 const $ = id => document.getElementById(id);
 const { sin, cos, abs, max, min, PI } = Math;
 const clamp = (v, lo, hi) => min(hi, max(lo, v));
@@ -1473,6 +1584,7 @@ let on = false;                          // 3D ポーズモードか
 let live = null;                         // 今モデルに当てているポーズ（向きと表情の保持用）
 let selected = null, drag = null, clip = null, camMoving = false;
 let swayStale = false;                   // 揺れを含めた描き直しが必要か
+let modelName = '', savedCam = null;     // 開いたモデル（または保存データのモデル）の名前 / 読み込んだカメラ
 const look = { angle: 30, light: 100, amb: 30, fov: 20 };
 
 // ---------- 関節 ----------
@@ -1840,9 +1952,10 @@ function invalidateAll() {
   schedule();
 }
 function capture(page, cell, pose) {     // pose を当てて、関節や床を写さずに 1 コマ描く
+  if (pose && !vrm) return;              // モデルがない間は、保存してあった画像を残す
   const g = page.vrm.getContext('2d'), x = cellX(cell), y = cellY(cell);
   g.clearRect(x, y, SW, SH);
-  if (!pose || !vrm) return;
+  if (!pose) return;
   g.imageSmoothingQuality = 'high';
   renderer.render(scene, camera);
   g.drawImage(glCanvas, x, y, SW, SH);
@@ -1867,7 +1980,7 @@ function work(budget = 14) {
   const t0 = performance.now(), changed = new Set();
   withStage(() => {
     for (const { page, cell, g } of jobs) {
-      const pose = poseAt(g);
+      const pose = vrm ? poseAt(g) : poseCell(g);
       if (vrm && pose) { applyPose(pose); swayStale = true; }
       capture(page, cell, pose);
       page.vdirty.delete(cell); changed.add(page);
@@ -1926,6 +2039,7 @@ function drawBack() {
   backKey = key;
   bctx.fillStyle = '#fff'; bctx.fillRect(0, 0, RW, RH);
   if (showBg()) bctx.drawImage(paint.bg, cellX(active), cellY(active), SW, SH, 0, 0, RW, RH);
+  if (!vrm && showVrm()) bctx.drawImage(paint.vrm, cellX(active), cellY(active), SW, SH, 0, 0, RW, RH);
   if (hide) return;
   const list = [...ghostsOf(-1, o.prev, o).map((g, i) => [g, i, '#ff2d2d']), ...ghostsOf(1, o.next, o).map((g, i) => [g, i, '#1e6bff'])];
   list.sort((a, b) => b[1] - a[1]).forEach(([g, i, color]) => {      // 遠いコマから描く
@@ -1995,10 +2109,10 @@ function syncUi() {
   $('poseHere').checked = !!p;
   $('poseKeyState').textContent = !p ? '3D なし' : isKey(p) ? '◆ キー' : '◇ 補間';
   $('poseAddKey').disabled = !vrm || p !== 'tween';
-  $('poseDelKey').disabled = !isKey(p) || cells3d().filter(g => isKey(poseCell(g))).length < 2;
+  $('poseDelKey').disabled = !vrm || !isKey(p) || cells3d().filter(g => isKey(poseCell(g))).length < 2;
   $('posePaste').disabled = !clip || !vrm;
   $('poseMsg').style.display = modelHere() ? 'none' : '';
-  $('poseMsgText').textContent = loading ? '読み込み中…' : !vrm ? 'VRM ファイルをここにドロップ' : 'このコマには 3D がありません';
+  $('poseMsgText').textContent = loading ? '読み込み中…' : !vrm ? (p ? `ポーズを直すには、VRM${modelName ? `「${modelName}」` : ''}を開いてください` : 'VRM ファイルをここにドロップ') : 'このコマには 3D がありません';
   $('poseMsgBtn').textContent = !vrm ? 'VRM を開く' : 'このコマに 3D を出す';
   $('poseMsgBtn').disabled = loading;
   if (vrm) { uiSync.forEach(f => f()); expSync.forEach(f => f()); }
@@ -2061,6 +2175,7 @@ async function initLibs() {
   camera.position.set(0, 1, 5);
   orbit = new OrbitControls(camera, glCanvas);
   orbit.target.set(0, 1, 0); orbit.update();
+  applyCam();
   sun = new THREE.DirectionalLight(0xffffff); ambient = new THREE.AmbientLight(0xffffff);
   holder = new THREE.Group();            // 体の向きを付ける入れ物
   helpers = new THREE.Group();           // 焼き込みに写さないもの
@@ -2116,7 +2231,8 @@ async function loadVrm(file) {
     $('poseBone').replaceChildren(...BONES.filter(([b]) => nodeOf(b)).map(([b, ja]) => new Option(ja, b)));
     buildExpressions();
     const m = vrm.meta ?? {}, by = m.authors?.join('、') || m.author;
-    $('poseModel').textContent = `${m.name || m.title || file.name}${by ? `（作者: ${by}）` : ''}`;
+    modelName = String(m.name || m.title || file.name).slice(0, 100);
+    $('poseModel').textContent = `${modelName}${by ? `（作者: ${by}）` : ''}`;
     // まだ 3D のコマがなければ、今のページに立ちポーズで出す
     if (!cells3d().length) {
       pushUndo('pose');
@@ -2263,13 +2379,29 @@ $('poseSheet').onclick = async () => {
 
 // ---------- ポーズデータの保存・読込 ----------
 let camLoaded = false;
+function applyCam() {
+  if (!camera) return;
+  camera.fov = look.fov; camera.updateProjectionMatrix();
+  if (!savedCam) return;
+  camera.position.fromArray(savedCam.pos); orbit.target.fromArray(savedCam.target); orbit.update();
+  camLoaded = true;
+}
+const getStage = () => ({
+  model: modelName, loop: loopOn(), sway: $('poseSway').checked, look: { ...look },
+  cam: camera ? { pos: camera.position.toArray(), target: orbit.target.toArray() } : savedCam,
+});
+function setStage(d) {
+  $('poseLoop').checked = d.loop !== false;
+  $('poseSway').checked = d.sway !== false;
+  for (const [k, lo, hi] of [['angle', -180, 180], ['light', 0, 200], ['amb', 0, 100], ['fov', 5, 70]]) if (Number.isFinite(d.look?.[k])) look[k] = clamp(d.look[k], lo, hi);
+  if (nums(d.cam?.pos, 3) && nums(d.cam?.target, 3)) savedCam = { pos: d.cam.pos, target: d.cam.target };
+  if (!vrm && typeof d.model === 'string') modelName = d.model.slice(0, 100);
+  if (sun) applyLight();
+  applyCam();
+}
 $('poseSave').onclick = () => {
   if (!cells3d().length) { status('保存するポーズがありません'); return; }
-  const d = {
-    app: 'manabi-pose', version: 1, model: $('poseModel').textContent, loop: loopOn(), sway: $('poseSway').checked, look,
-    cam: { pos: camera.position.toArray(), target: orbit.target.toArray() },
-    poses: pages.flatMap(pg => pg.pose),
-  };
+  const d = { app: 'manabi-pose', version: 1, ...getStage(), poses: pages.flatMap(pg => pg.pose) };
   download(new Blob([JSON.stringify(d)], { type: 'application/json' }), 'pose.json');
 };
 const nums = (a, n) => Array.isArray(a) && a.length === n && a.every(Number.isFinite);
@@ -2277,7 +2409,7 @@ function cleanPose(p) {                  // 読み込んだ値を確かめ、使
   if (p === 'tween') return p;
   if (!p || typeof p !== 'object') return null;
   const r = emptyPose();
-  for (const b of ALL_BONES) if (nums(p.b?.[b], 4) && Math.hypot(...p.b[b]) > 0.01) r.b[b] = qa.fromArray(p.b[b]).normalize().toArray();
+  for (const b of ALL_BONES) if (nums(p.b?.[b], 4) && Math.hypot(...p.b[b]) > 0.01) { const l = Math.hypot(...p.b[b]); r.b[b] = p.b[b].map(v => v / l); }
   if (nums(p.hip, 3)) r.hip = p.hip;
   if (Number.isFinite(p.yaw)) r.yaw = p.yaw;
   for (const [k, v] of Object.entries(p.exp ?? {})) if (Number.isFinite(v)) r.exp[k] = clamp(v, 0, 1);
@@ -2296,13 +2428,9 @@ $('poseFile').onchange = async () => {
     if (!poses.some(isKey)) throw new Error('ポーズが入っていません');
     while (total() < poses.length) pages.push(newPage());
     pages.forEach((pg, i) => { pushUndo('pose', pg); pg.pose = Array.from({ length: N }, (_, c) => poses[i * N + c] ?? null); });
-    $('poseLoop').checked = d.loop !== false;
-    $('poseSway').checked = d.sway !== false;
-    for (const [k, lo, hi] of [['angle', -180, 180], ['light', 0, 200], ['amb', 0, 100], ['fov', 5, 70]]) if (Number.isFinite(d.look?.[k])) look[k] = clamp(d.look[k], lo, hi);
-    camera.fov = look.fov; camera.updateProjectionMatrix(); applyLight();
-    if (nums(d.cam?.pos, 3) && nums(d.cam?.target, 3)) { camera.position.fromArray(d.cam.pos); orbit.target.fromArray(d.cam.target); orbit.update(); camLoaded = true; }
+    setStage(d);
     updatePager(); invalidateAll(); cellChanged();
-    status(vrm ? 'ポーズを読み込みました' : `ポーズを読み込みました。モデル${typeof d.model === 'string' && d.model ? `「${d.model}」` : ''}を開いてください`);
+    status(vrm ? 'ポーズを読み込みました' : `ポーズを読み込みました。モデル${modelName ? `「${modelName}」` : ''}を開いてください`);
   } catch (err) {
     status('ポーズを読み込めませんでした: ' + err.message);
   }
@@ -2310,7 +2438,9 @@ $('poseFile').onchange = async () => {
 
 // ---------- 絵を描く側から呼ばれるもの ----------
 pose3d = {
-  cellChanged, bake, poseAt, fixKeys, invalidateAll,
+  cellChanged, bake, fixKeys, invalidateAll, getStage, setStage,
+  cleanPoses: list => Array.from({ length: N }, (_, i) => cleanPose(Array.isArray(list) ? list[i] : null)),
+  poseAt: g => (THREE || isKey(poseCell(g)) ? poseAt(g) : null),   // 補間にはライブラリが要る
   hasModel: () => !!vrm,
   // 補間のコマを今の形のままキーにする（並べ替えで形が変わらないように）
   freeze(g) { if (vrm && poseCell(g) === 'tween') pages[Math.floor(g / N)].pose[g % N] = clone(poseAt(g)); },
@@ -2325,7 +2455,7 @@ pose3d = {
     return ['KeyP', 'KeyE', 'KeyC'].includes(e.code);    // 描く道具のキーは効かせない
   },
 };
-}
+})();
 </script>
 </body>
 </html>

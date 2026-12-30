@@ -47,10 +47,13 @@
   .thumb.drop-after { box-shadow: 5px 0 0 -1px var(--accent); }
   .flash { animation: flash .15s; }
   @keyframes flash { from { filter: brightness(2.5); } to { filter: none; } }
+  [hidden] { display: none !important; }
 </style>
 </head>
 <body>
-<header><h1>Webcam パラパラアニメ</h1></header>
+<header><h1>Webcam パラパラアニメ</h1><a id="homeNav" href="/" hidden style="margin-left:auto;float:right;color:inherit;font-size:13px">← マナビアニメのホーム</a>
+<script>fetch('/api/me').then(r => r.ok ? r.json() : null).then(me => { if (me && typeof me.admin === 'boolean') document.getElementById('homeNav').hidden = false; }).catch(() => {});</script>
+</header>
 <main>
   <section>
     <h2>カメラ</h2>

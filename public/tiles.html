@@ -61,12 +61,15 @@
   #drivePanel .note { margin: 0; font-size: 12px; color: var(--muted); }
   #driveToggle.on { border-color: var(--accent); }
   #drivePanel [hidden] { display: none !important; }
+  [hidden] { display: none !important; }
 </style>
 </head>
 <body>
 <header>
   <h1>パラパラ タイル再生</h1>
   <button class="primary" id="addBtn">WebM を追加</button>
+  <button id="worksBtn" hidden title="マナビアニメの作品（自分の作品と、全員に公開された作品）の動画を並べる">🎞️ 作品を読み込む</button>
+  <label id="worksAutoBox" hidden title="30 秒ごとに新しい作品を足す"><input type="checkbox" id="worksAuto"> 自動更新</label>
   <button id="driveToggle" title="Google ドライブのフォルダから読み込む">☁ Google ドライブ</button>
   <input type="file" id="fileInput" accept="video/webm,video/*" multiple>
   <button id="playBtn">⏸ 一時停止 (Space)</button>
@@ -82,6 +85,8 @@
   <button id="fullBtn" title="ヘッダーを隠して全画面表示 (F / Esc)">全画面 (F)</button>
   <button id="clearBtn">全削除</button>
   <span class="info" id="info">0 本</span>
+<a id="homeNav" href="/" hidden style="margin-left:auto;float:right;color:inherit;font-size:13px">← マナビアニメのホーム</a>
+<script>fetch('/api/me').then(r => r.ok ? r.json() : null).then(me => { if (me && typeof me.admin === 'boolean') document.getElementById('homeNav').hidden = false; }).catch(() => {});</script>
 </header>
 
 <div id="drivePanel" hidden>
@@ -422,6 +427,43 @@ function setAuto() {
 }
 $('driveAuto').onchange = () => { setAuto(); if ($('driveAuto').checked) loadDrive(); };
 $('driveInterval').addEventListener('change', setAuto);
+
+// ---------- マナビアニメの作品（サーバーで開いたとき） ----------
+// 自分の作品と、全員に公開された作品（管理者は全員の作品）のうち、動画のあるもの。作品を保存し直すと新しい動画として足す
+const worksLoaded = new Set();
+let worksBusy = false, worksTimer = null;
+async function loadWorks() {
+  if (worksBusy) return;
+  worksBusy = true;
+  try {
+    const r = await fetch('/api/works');
+    if (r.status === 401) { location.href = '/login.html?next=/tiles.html'; return; }
+    const { mine, others } = await r.json();
+    const fresh = [...mine, ...others].filter(w => w.video && !worksLoaded.has(`${w.owner}:${w.id}:${w.updatedAt}`));
+    for (const w of fresh) {
+      const key = `${w.owner}:${w.id}:${w.updatedAt}`, q = w.mine || !w.owner ? '' : `owner=${encodeURIComponent(w.owner)}&`;
+      const blob = await (await fetch(`/api/works/${w.id}/video?${q}v=${w.updatedAt}`)).blob();
+      worksLoaded.add(key);
+      addTile(w.ownerName ? `${w.title}（${w.ownerName}）` : w.title, URL.createObjectURL(blob), () => worksLoaded.add(key));
+      update();
+    }
+    info.textContent = `${videos().length} 本` + (fresh.length ? `（作品を ${fresh.length} 本追加）` : '');
+    if (fresh.length && !paused) syncAll();
+  } catch (err) {
+    info.textContent = '作品を読み込めませんでした: ' + err.message;
+  } finally {
+    worksBusy = false;
+  }
+}
+document.getElementById('worksBtn').onclick = loadWorks;
+document.getElementById('worksAuto').onchange = e => {
+  clearInterval(worksTimer); worksTimer = null;
+  if (e.target.checked) { loadWorks(); worksTimer = setInterval(loadWorks, 30000); }
+};
+fetch('/api/me').then(r => r.ok ? r.json() : null).then(me => {
+  if (!me || typeof me.admin !== 'boolean') return;
+  document.getElementById('worksBtn').hidden = false; document.getElementById('worksAutoBox').hidden = false;
+}).catch(() => {});
 
 update();
 </script>
