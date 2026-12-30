@@ -1,0 +1,9 @@
+/* お試し版の目印: 本番(ログインして作品を保存できる版)と見分けるための帯と背景色 */
+:root { --bg: #2b2310 !important; --panel: #3a2f17 !important; --line: #6b5521 !important; }
+body::before {
+  content: "お試し版　ログインなし・作品は保存されません";
+  display: block; position: sticky; top: 0; z-index: 9999;
+  padding: 6px 12px; text-align: center; font-weight: 800; font-size: 14px; letter-spacing: .05em;
+  color: #2b1d00; background: repeating-linear-gradient(-45deg, #ffb300 0 14px, #ffd25a 14px 28px);
+  box-shadow: 0 2px 6px rgba(0,0,0,.35);
+}
