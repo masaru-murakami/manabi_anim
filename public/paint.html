@@ -1561,6 +1561,10 @@ play();
 fetch('/api/me').then(r => r.ok ? r.json() : null).then(async me => {
   if (!me || typeof me.admin !== 'boolean') return;
   document.getElementById('workBox').hidden = false;
+  if (me.canSave === false) { // お試し中(クラスで許可されていない): 描く・動画にするはできるが、サーバーには保存しない
+    const b = document.getElementById('workSaveBtn'); b.disabled = true; b.title = 'お試し中のため保存できません';
+    workStatus.textContent = 'お試し中のため、作品は保存できません。保存するには、先生にクラスへの登録を頼んでください';
+  }
   pose3d?.useServer(me);
   const qs = new URLSearchParams(location.search), id = qs.get('work');
   if (id) await openWork(id, qs.get('owner'), qs.get('copy') === '1');
@@ -2301,6 +2305,7 @@ const loadLibrary = async () => { library = await call('/api/avatars'); libReady
 async function saveModel(file, model) {
   if (!server) return;
   if (server.guest) { libStatus('招待コードで入った人は、モデルを保存できません（この画面では使えます）'); return; }
+  if (server.canSave === false) { libStatus('お試し中のため、モデルは保存できません（この画面では使えます）'); return; }
   const max = server.admin ? SEND_MAX : MODEL_MAX;
   if (file.size > max) { libStatus(`保存できるのは 1 ファイル ${max / 1048576}MB までです（この画面では使えます）`); return; }
   try {

@@ -45,12 +45,20 @@ MOUNTED=$(gcloud run services describe "$SERVICE" --project "$PROJECT" --region 
 MOUNT=(--execution-environment gen2)
 [ -n "$MOUNTED" ] || MOUNT+=(--add-volume "name=assets,type=cloud-storage,bucket=$ASSET_BUCKET,mount-options=uid=1000;gid=1000" --add-volume-mount "volume=assets,mount-path=/mnt/assets")
 
+# ランチャーのクラス台帳(保存してよい人)。manabi-launcher の deploy/connect-access.sh でつないだあとは、公開し直しても外さない
+ACCESS_VARS="" ACCESS_SECRETS=""
+if gcloud secrets describe manabi-access-token --project "$PROJECT" >/dev/null 2>&1; then
+  gcloud secrets add-iam-policy-binding manabi-access-token --project "$PROJECT" --member "serviceAccount:$SA" --role roles/secretmanager.secretAccessor >/dev/null
+  ACCESS_VARS="|LAUNCHER_ACCESS_URL=$(gcloud run services describe manabi-launcher --project "$PROJECT" --region "$REGION" --format='value(status.url)')"
+  ACCESS_SECRETS=",ACCESS_API_TOKEN=manabi-access-token:latest"
+fi
+
 # 作品の同期は1台が前提(--max-instances 1)
 gcloud run deploy "$SERVICE" --project "$PROJECT" --region "$REGION" --source . \
   --service-account "$SA" --allow-unauthenticated \
   --min-instances 0 --max-instances 1 --cpu 1 --memory 1Gi "${MOUNT[@]}" \
-  --set-env-vars "^|^GOOGLE_CLIENT_ID=$CLIENT_ID|LEARNING_ADMINS=$ADMINS|LEARNING_ALLOWED_DOMAINS=$DOMAINS|MIRROR_GCS_BUCKET=$BUCKET" \
-  --set-secrets "LEARNING_TOKEN_SECRET=$SECRET:latest"
+  --set-env-vars "^|^GOOGLE_CLIENT_ID=$CLIENT_ID|LEARNING_ADMINS=$ADMINS|LEARNING_ALLOWED_DOMAINS=$DOMAINS|MIRROR_GCS_BUCKET=$BUCKET$ACCESS_VARS" \
+  --set-secrets "LEARNING_TOKEN_SECRET=$SECRET:latest$ACCESS_SECRETS"
 
 URL=https://$SERVICE-$NUM.$REGION.run.app # Google ログインはこの URL で使う(もう1つの *.a.run.app の URL では origin が合わない)
 echo

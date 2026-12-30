@@ -6,7 +6,7 @@ import { policy, verifyGoogleIdToken, learnerIdFor } from "./googleAuth.mjs";
 const COOKIE = "ma_session", TTL = 7 * 24 * 3600;
 const csv = (s) => (s ?? "").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
 
-export function createAuth(env = process.env, { fetchFn = fetch, invites, allowlist } = {}) {
+export function createAuth(env = process.env, { fetchFn = fetch, invites, allowlist, access } = {}) {
   const { clientId, domains, emails } = policy(env), admins = csv(env.LEARNING_ADMINS), production = env.NODE_ENV === "production";
   const configured = env.LEARNING_TOKEN_SECRET?.trim() ?? "";
   if (production && (!clientId || configured.length < 32)) throw new Error("本番では GOOGLE_CLIENT_ID と LEARNING_TOKEN_SECRET(32文字以上)が必要です");
@@ -22,7 +22,8 @@ export function createAuth(env = process.env, { fetchFn = fetch, invites, allowl
     const want = Buffer.from(sign(b)), got = Buffer.from(s); if (want.length !== got.length || !timingSafeEqual(want, got)) return null;
     try {
       const c = JSON.parse(Buffer.from(b, "base64url").toString()); if (!(c.exp * 1000 > now)) return null;
-      if (/^g-[0-9a-f]{24}$/.test(c.uid)) return allowed(c.email) ? c : null;
+      // cls: ランチャーのクラスに入っていてログインした人。クラスから外れたかは、サーバーの次の段で毎回(1分ごとに)確かめる
+      if (/^g-[0-9a-f]{24}$/.test(c.uid)) return allowed(c.email) || (c.cls === true && access?.enabled) ? c : null;
       return /^i-[0-9a-f]{24}$/.test(c.uid) && invites?.stillValid(c.inv, c.uid, now) ? c : null; // 招待コードも毎回照合する
     } catch { return null; }
   }
@@ -37,12 +38,14 @@ export function createAuth(env = process.env, { fetchFn = fetch, invites, allowl
       const raw = String(req.headers.cookie ?? "").split(/;\s*/).find((x) => x.startsWith(COOKIE + "="))?.slice(COOKIE.length + 1);
       const c = read(raw); const guest = c?.uid.startsWith("i-");
       // school: 環境変数で許可したドメインのアカウント(許可リストに個別に載せた人・招待コードの人は含まない)
-      return c ? { uid: c.uid, name: c.name ?? null, admin: !guest && admins.includes(c.email), guest, school: !guest && domains.includes(String(c.email ?? "").split("@")[1] ?? "") } : null;
+      return c ? { uid: c.uid, name: c.name ?? null, email: guest ? null : c.email ?? null, viaClass: !guest && !allowed(c.email), admin: !guest && admins.includes(c.email), guest, school: !guest && domains.includes(String(c.email ?? "").split("@")[1] ?? "") } : null;
     },
     async login(credential) { // GoogleのIDトークン → Set-Cookie の値
-      const who = await verifyGoogleIdToken(credential, { clientId, domains, emails: [...emails, ...admins, ...(allowlist?.emails() ?? [])], fetchFn });
-      if (!allowed(who.email)) throw new Error("this Google account is not allowed to use this app");
-      return cookie(issue({ uid: learnerIdFor(who.sub), email: who.email, name: who.name }), TTL);
+      // ランチャーの台帳を使うときは、だれのアカウントかだけ確かめ、許可は下で判定する(クラスに入っている人もログインできる)
+      const who = await verifyGoogleIdToken(credential, access?.enabled ? { clientId, fetchFn } : { clientId, domains, emails: [...emails, ...admins, ...(allowlist?.emails() ?? [])], fetchFn });
+      const cls = !allowed(who.email) && Boolean(who.email) && Boolean(await access?.known(who.email));
+      if (!allowed(who.email) && !cls) throw new Error("this Google account is not allowed to use this app");
+      return cookie(issue({ uid: learnerIdFor(who.sub), email: who.email, name: who.name, ...(cls ? { cls: true } : {}) }), TTL);
     },
     loginInvite(body) { // 招待コードと名前 → Set-Cookie の値
       const g = invites.redeem(body);
