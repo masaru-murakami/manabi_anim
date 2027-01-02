@@ -413,7 +413,7 @@
       </div>
       <div class="stack">
         <label><input type="checkbox" id="camAdvance" checked> 撮影したら次のコマへ進む</label>
-        <label><input type="checkbox" id="camMirror" checked> 左右反転（鏡）</label>
+        <label><input type="checkbox" id="camMirror" checked> 左右反転（鏡）※同時撮影では4コマ全体を反転</label>
         <label><input type="checkbox" id="camStrip"> 横4コマを同時に撮影
           <select id="camRow" title="撮影する4コマ">
             <option value="0">1〜4</option>
@@ -421,7 +421,6 @@
             <option value="all">1〜8</option>
           </select>
         </label>
-        <label><input type="checkbox" id="camStripFlip" checked> 同時撮影の入力画像を左右反転</label>
       </div>
       <p class="note">同時撮影: カメラ映像の中央を、コマと同じ比率で切り出して分割し、今のページの選んだコマ（4コマ、または 1〜8 の全8コマ）に入れます。</p>
       <span class="status" id="camStatus"></span>
@@ -953,7 +952,6 @@ camBtn.onclick = () => camStream ? stopCam() : startCam();
 camSelect.onchange = () => startCam(camSelect.value);
 
 // 横4コマ同時撮影: 映像の中央を 4コマ分（SW*4 : SH）の比率で切り出して row 行目に描く
-const stripFlip = () => document.getElementById('camStripFlip').checked;
 const stripOn = () => document.getElementById('camStrip').checked;
 const stripVal = () => document.getElementById('camRow').value;
 const stripRow = () => (stripVal() === 'all' ? 0 : Number(stripVal()));   // 開始行
@@ -971,7 +969,6 @@ function drawStrip(g, row, flip, rows = stripRows()) {
   g.restore();
 }
 document.getElementById('camRow').onchange = () => { setActive(stripRow() * COLS); dirty = true; };
-document.getElementById('camStripFlip').onchange = () => { dirty = true; };
 document.getElementById('camStrip').onchange = () => {
   if (stripOn()) setActive(stripRow() * COLS);
   dirty = true;
@@ -983,7 +980,7 @@ function shootStrip() {
   pushUndo(layer);
   const g = layerCtx(paint, layer);
   g.clearRect(0, row * SH, W, SH * stripRows());
-  drawStrip(g, row, stripFlip());
+  drawStrip(g, row, camMirror());
   touch(paint);
   camStatus.textContent = `${row * COLS + 1}〜${(row + stripRows()) * COLS} コマ目を撮影`;
   sheet.classList.remove('flash'); void sheet.offsetWidth; sheet.classList.add('flash');
@@ -1033,7 +1030,7 @@ function render() {
   if (camOn() && stripOn()) {
     const row = stripRow();
     sctx.fillStyle = '#000'; sctx.fillRect(0, row * SH, W, SH * stripRows());
-    drawStrip(sctx, row, stripFlip());
+    drawStrip(sctx, row, camMirror());
   } else if (camOn()) {
     sctx.fillStyle = '#000'; sctx.fillRect(cellX(active), cellY(active), SW, SH);
     fitInto(sctx, active, camVideo, camMirror());
