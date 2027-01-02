@@ -17,7 +17,7 @@
 <main class="page">
   <section class="box">
     <h2>Google ログインの許可リスト <small id="allowCount" class="muted"></small></h2>
-    <p class="muted">ここに追加した Google アカウントは、ログインして使えます(管理者にはなりません)。一覧から外すと、すぐに使えなくなります(作品は残ります)。名前とメモは管理者の控えで、入力して欄を離れると保存します。</p>
+    <p class="muted">ここに追加した Google アカウントは、ログインして使えます(管理者にはなりません)。<b>3D モデル(VRM)をサーバーに保存できるのは、この一覧の人と管理者だけです。</b>学校のアカウントは追加しなくてもログインできますが、モデルの保存を許可するには、ここに追加してください。一覧から外すと、すぐに使えなくなります(学校のアカウントは、モデルの保存だけができなくなります。作品と保存済みのモデルは残ります)。名前とメモは管理者の控えで、入力して欄を離れると保存します。</p>
     <p id="allowLocal" class="muted" hidden><b>この画面は手元(ログインなし)で動いています。</b>許可リストと招待メールは公開版で使います。</p>
     <p id="mailState" class="muted"></p>
     <div class="table" id="allowScroll"><table id="allowTable" hidden><thead><tr><th>メールアドレス・追加日</th><th>名前・メモ</th><th>招待メール</th><th>操作</th></tr></thead><tbody id="allowRows"></tbody></table></div>
@@ -51,7 +51,7 @@
   </section>
   <section class="box">
     <h2>3D モデル(VRM) <small id="assetCount" class="muted"></small></h2>
-    <p class="muted">3D ポーズで読み込まれたモデルです。「共有」をオフにすると、持ち主と管理者だけが使えます。共有をやめるか削除しても、作品の絵と動画はそのまま残りますが、そのモデルでポーズを直せなくなります。削除は元に戻せません。</p>
+    <p class="muted">3D ポーズで読み込まれたモデルです。保存できるのは、許可リストの人と管理者だけです。「共有」をオフにすると、持ち主と管理者だけが使えます。共有をやめるか削除しても、作品の絵と動画はそのまま残りますが、そのモデルでポーズを直せなくなります。マナビ漫画と保存場所を共用しているときは、漫画で読み込んだ VRM も並び、共有・名前・削除は漫画にも効きます(漫画の作品での使用は、ここには出ません)。削除は元に戻せません。</p>
     <div class="bar"><input id="assetFilter" type="search" placeholder="名前・持ち主で絞り込む" aria-label="モデルを絞り込む"><button id="assetReload" type="button">最新にする</button></div>
     <div class="table"><table id="assetTable" hidden><thead><tr><th>名前・容量</th><th>持ち主・登録</th><th>使用中の作品</th><th>共有</th><th>操作</th></tr></thead><tbody id="assets"></tbody></table></div>
     <p id="assetEmpty" class="muted" hidden>保存されたモデルはまだありません。</p>

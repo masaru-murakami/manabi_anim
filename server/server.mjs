@@ -76,6 +76,7 @@ export function createApp(env = process.env, { fetchFn = fetch, smtpConnect } = 
         return res.status(401).json({ error: "ログインしてください" });
       }
       u.canSave = u.admin || a?.perms?.anim === true;
+      u.canSaveModel = u.canSaveModel && u.canSave; // 3D モデルは、台帳の許可に加えて、許可リストに載っていることも必要
       u.accessError = a?.error ?? null;
       next();
     } catch (e) { next(e); }
@@ -94,7 +95,7 @@ export function createApp(env = process.env, { fetchFn = fetch, smtpConnect } = 
   app.get("/", (_req, res) => res.sendFile(join(ROOT, "public", "home.html")));
   app.use(express.static(join(ROOT, "public"), { index: false }));
 
-  app.get("/api/me", (req, res) => res.json({ auth: auth.enabled, name: req.user.name, admin: req.user.admin, guest: req.user.guest, canSave: req.user.canSave }));
+  app.get("/api/me", (req, res) => res.json({ auth: auth.enabled, name: req.user.name, admin: req.user.admin, guest: req.user.guest, canSave: req.user.canSave, canSaveModel: req.user.canSaveModel }));
 
   // ---- 作品 ----
   // 見られる: 自分の作品・管理者は全員の作品・「全員に公開」の作品。直せる・消せる: 自分の作品と管理者
@@ -144,11 +145,11 @@ export function createApp(env = process.env, { fetchFn = fetch, smtpConnect } = 
   app.delete("/api/works/:id", (req, res) => { const t = writable(req); works.remove(t.uid, req.params.id); res.json({ ok: true }); });
 
   // ---- 3D モデル(VRM。マナビ漫画の素材と同じ扱い) ----
-  const members = (req, _res, next) => next(req.user.guest ? bad("招待コードで入った人は、モデルを保存できません", 403) : undefined);
+  const savers = (req, _res, next) => next(req.user.canSaveModel ? undefined : bad("モデルを保存できるのは、許可リストに登録された人と管理者だけです", 403));
   const tooBig = () => bad(`モデルは1ファイル ${MODEL_MAX / 1048576}MB までです`, 413);
   // 大きい本文の分割送信(Cloud Run は1リクエスト約32MBまで): 先に PUT /api/chunks/<id>/<n> で送り、保存の API に ?upload=<id>&parts=<数> を付ける
   const chunkDir = (u, id) => { if (!/^[a-z0-9]{8,32}$/.test(id)) throw bad("invalid upload id"); return join(CHUNKS, u.uid ?? "local", id); };
-  app.put("/api/chunks/:id/:n", members, saver, express.raw({ type: "*/*", limit: CHUNK }), (req, res) => {
+  app.put("/api/chunks/:id/:n", saver, savers, express.raw({ type: "*/*", limit: CHUNK }), (req, res) => {
     const n = Number(req.params.n), d = chunkDir(req.user, req.params.id), mine = dirname(d);
     if (!Number.isInteger(n) || n < 0 || n >= PARTS_MAX || !Buffer.isBuffer(req.body)) throw bad("invalid chunk");
     if (n === 0 && existsSync(mine)) for (const x of readdirSync(mine)) if (Date.now() - statSync(join(mine, x)).mtimeMs > 3600000) rmSync(join(mine, x), { recursive: true, force: true }); // 途中でやめた送信の残り
@@ -169,7 +170,7 @@ export function createApp(env = process.env, { fetchFn = fetch, smtpConnect } = 
   };
   const modelBody = (req, res, next) => express.raw({ type: "*/*", limit: req.user.admin ? MAX_BODY : MODEL_MAX })(req, res, (e) => next(e?.status === 413 ? tooBig() : e));
   app.get("/api/avatars", (req, res) => res.json(models.list(req.user)));
-  app.post("/api/avatars", members, saver, joinChunks, modelBody, (req, res) => res.json(models.add(req.user, req.query.name, req.body)));
+  app.post("/api/avatars", saver, savers, joinChunks, modelBody, (req, res) => res.json(models.add(req.user, req.query.name, req.body)));
   app.patch("/api/avatars/:id", express.json({ limit: "2kb" }), (req, res) => {
     if (typeof req.body?.shared !== "boolean") throw bad("invalid request");
     res.json(models.setShared(req.user, req.params.id, req.body.shared));
@@ -179,7 +180,9 @@ export function createApp(env = process.env, { fetchFn = fetch, smtpConnect } = 
     const id = req.params.file.replace(/\.vrm$/, ""); if (id === req.params.file || !isModelId(id)) throw bad("not found", 404);
     const path = resolve(models.path(req.user, id));
     res.set("Cache-Control", "private, no-cache").vary("Cookie").type("model/gltf-binary"); // 共有をやめたらすぐ使えなくなるよう、毎回確かめる
-    if (statSync(path).size <= BIG) return res.sendFile(path);
+    const st = statSync(path);
+    if (st.size <= BIG) return res.sendFile(path);
+    res.set("ETag", `"${st.size.toString(16)}-${Math.round(st.mtimeMs).toString(16)}"`); if (req.fresh) return res.status(304).end(); // 手元にあるものは送り直さない
     createReadStream(path).on("error", next).pipe(res); // 大きいファイルは長さを宣言せず流す(Cloud Run の応答上限を避ける)
   });
 
@@ -208,7 +211,7 @@ export function createApp(env = process.env, { fetchFn = fetch, smtpConnect } = 
     try {
       const emails = parseEmails(req.body?.emails), send = req.body?.send === true;
       if (send) needMail();
-      const added = allowlist.add(emails.filter((e) => !auth.fixed.has(e))); // 環境変数で許可済みの分は、一覧に重ねて持たない
+      const added = allowlist.add(emails.filter((e) => !auth.fixed.admins.includes(e) && !auth.fixed.emails.includes(e))); // 環境変数で個別に許可済みの分は、一覧に重ねて持たない。学校のドメインの人は、モデルの保存を許可するために載せられる
       const results = send ? await sendInvites(req, emails) : [];
       res.json({ added, results, ...allowState(req) });
     } catch (e) { next(e); }

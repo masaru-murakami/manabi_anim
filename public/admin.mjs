@@ -73,8 +73,8 @@ function showAllow(state) {
     invite.disabled = !canSend;
     const copy = button("案内文をコピー", async () => { try { await navigator.clipboard.writeText(guide(u.email)); note("案内文をコピーしました。"); } catch { note(guide(u.email)); } });
     const remove = button("外す", async () => {
-      if (!confirm(`${u.email} を許可リストから外します。このアカウントはすぐに使えなくなります(作品は残ります)。`)) return;
-      try { const r = await api("/api/admin/allowlist", json("DELETE", { email: u.email })); showAllow(r); note(r.stillAllowed ? `外しました。ただし ${u.email} は環境変数で許可されているので、まだログインできます。` : `${u.email} を外しました。`); } catch (e) { note(e.message); }
+      if (!confirm(`${u.email} を許可リストから外します。3D モデルを保存できなくなり、学校のアカウントでなければログインもできなくなります(作品と保存済みのモデルは残ります)。`)) return;
+      try { const r = await api("/api/admin/allowlist", json("DELETE", { email: u.email })); showAllow(r); note(r.stillAllowed ? `外しました。${u.email} は環境変数(学校のドメインなど)でも許可されているので、ログインは引き続きできます。` : `${u.email} を外しました。`); } catch (e) { note(e.message); }
     });
     const field = (key, label, max) => {
       const input = Object.assign(document.createElement("input"), { className: key, value: (u[key] ?? "").replace(/\s*\n\s*/g, " "), maxLength: max, placeholder: label });
@@ -152,9 +152,10 @@ function showAssets() {
       const warn = titles.length ? `\n使っている作品(${titles.length}件): ${titles.slice(0, 5).join("、")}${titles.length > 5 ? " ほか" : ""}` : "";
       if (confirm(`モデル「${a.label}」を削除します。元に戻せません。${warn}`)) run(() => api(`/api/avatars/${a.id}`, { method: "DELETE" }), `「${a.label}」を削除しました`);
     });
+    if (a.apps.length) { remove.disabled = true; remove.title = "マナビ漫画でデプロイ中のアプリで使っています。公開をやめると削除できます"; }
     const down = Object.assign(el("a", "保存"), { className: "btn", href: a.url, download: `${a.label}.vrm` });
     return el("tr", el("td", a.label, sub(size(a.size))), el("td", a.owner ? a.ownerName : "(手元)", sub(day(a.createdAt))),
-      el("td", titles.length ? el("details", el("summary", `${titles.length}件`), ...titles.map(sub)) : "なし"), el("td", share), cell("ops", rename, " ", down, " ", remove));
+      el("td", titles.length ? el("details", el("summary", `${titles.length}件`), ...titles.map(sub)) : "なし", ...(a.apps.length ? [sub(`漫画のアプリ: ${a.apps.join("、")}`)] : [])), el("td", share), cell("ops", rename, " ", down, " ", remove));
   }));
 }
 async function loadAssets() { try { assets = await api("/api/admin/assets"); showAssets(); } catch (e) { toast(e.message); } }

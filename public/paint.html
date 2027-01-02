@@ -110,6 +110,8 @@
   #posePanel summary { cursor: pointer; font-size: 14px; font-weight: 600; }
   #posePanel button, #posePanel select { padding: 5px 9px; font-size: 13px; }
   #posePanel input[type=file] { display: none; }
+  #poseSaveNote { margin: 8px 0 0; padding: 7px 9px; border-left: 3px solid #4fd1a5; background: #262a32; border-radius: 4px; font-size: 12px; line-height: 1.6; }
+  #poseSaveNote.off { border-color: var(--accent); }
   .pslider { display: grid; grid-template-columns: 5.8em minmax(0, 1fr) 3em; gap: 6px; font-size: 12px; }
   .pslider input { width: 100%; min-width: 0; }
   .pslider output { text-align: right; color: var(--muted); }
@@ -190,6 +192,7 @@
         <details open>
           <summary>モデル・コマ</summary>
           <div class="bar"><button id="poseOpen">VRM を開く</button><span class="label" id="poseModel"></span></div>
+          <p id="poseSaveNote" hidden></p>
           <div id="poseServer" hidden>
             <label style="margin-top:8px">保存したモデル <select id="poseLib" style="max-width:100%"></select></label>
             <div class="bar" id="poseLibOps">
@@ -1521,7 +1524,7 @@ document.getElementById('workSaveBtn').onclick = async () => {
       r = await fetch(`/api/works/${meta.id}/video${work.owner ? `?${ownerQ()}` : ''}`, { method: 'PUT', headers: { 'Content-Type': 'video/webm' }, body: v.blob });
       if (!r.ok) throw new Error(`絵は保存しましたが、動画を保存できませんでした: ${(await r.json().catch(() => ({}))).error || r.status}`);
     }
-    workStatus.textContent = `保存しました（${new Date().toLocaleTimeString()}）`;
+    workStatus.textContent = `保存しました（${new Date().toLocaleTimeString()}）` + (with3d && pose3d.modelUnsaved() ? '。VRM は保存していません。続きでポーズを直すときは、同じ VRM を開いてください' : '');
   } catch (err) {
     workStatus.textContent = err.message;
   } finally {
@@ -2224,9 +2227,7 @@ async function loadVrm(file, saved) {
     if (!await loadLibs()) return;
     status('');
     if (saved) {
-      const r = await fetch(saved.url);
-      if (!r.ok) throw new Error(r.status === 404 ? 'モデルが削除されたか、共有が終わっています' : `エラー ${r.status}`);
-      file = new File([await r.blob()], saved.label);
+      file = new File([await modelBlob(saved)], saved.label);
     }
     const gltf = await loader.parseAsync(await file.arrayBuffer(), '');
     const next = gltf.userData.vrm;
@@ -2297,12 +2298,30 @@ function syncLib() {
   $('poseShareRow').hidden = !m?.canShare;
   $('poseShare').checked = !!m?.shared;
 }
-const loadLibrary = async () => { library = await call('/api/avatars'); libReady = true; syncLib(); };
+const loadLibrary = async () => { library = await call('/api/avatars'); libReady = true; syncLib(); tidyStore(); };
+// 通信を減らすため、開いたモデルをブラウザに残し、次からはそれを使う（中身は ID ごとに変わらない）
+const STORE = 'manabi-models', STORE_MAX = 5;
+const store = async () => { try { return await caches.open(STORE); } catch { return null; } };   // http や容量不足で使えないときは、毎回取り寄せる
+async function modelBlob(m) {
+  const s = await store(), hit = await s?.match(m.url).catch(() => null);
+  if (hit) return hit.blob();
+  const r = await fetch(m.url);
+  if (!r.ok) throw new Error(r.status === 404 ? 'モデルが削除されたか、共有が終わっています' : `エラー ${r.status}`);
+  const blob = await r.blob();
+  try { await s?.put(m.url, new Response(blob)); await tidyStore(); } catch {}
+  return blob;
+}
+// 使えなくなったモデル（削除・共有の終了・別の人のログイン）と、古いものを消す
+async function tidyStore() {
+  const s = await store();
+  if (!s) return;
+  const keys = await s.keys(), ok = keys.filter(k => library.some(m => m.url === new URL(k.url).pathname));
+  await Promise.all(keys.filter(k => !ok.slice(-STORE_MAX).includes(k)).map(k => s.delete(k)));
+}
 // 開いた VRM をサーバーに保存する。保存できなくても、この画面ではそのまま使える
 async function saveModel(file, model) {
   if (!server) return;
-  if (server.guest) { libStatus('招待コードで入った人は、モデルを保存できません（この画面では使えます）'); return; }
-  if (server.canSave === false) { libStatus('お試し中のため、モデルは保存できません（この画面では使えます）'); return; }
+  if (!server.canSaveModel) { libStatus('この VRM はサーバーに保存していません（この画面を閉じるまで使えます）'); return; }
   const max = server.admin ? SEND_MAX : MODEL_MAX;
   if (file.size > max) { libStatus(`保存できるのは 1 ファイル ${max / 1048576}MB までです（この画面では使えます）`); return; }
   try {
@@ -2333,6 +2352,13 @@ function openSavedModel() {
 async function useServer(me) {
   server = me;
   $('poseServer').hidden = false;
+  // 保存できる人かどうかを、VRM を開く前から見えるようにする
+  $('poseSaveNote').hidden = false;
+  $('poseSaveNote').classList.toggle('off', !me.canSaveModel);
+  $('poseSaveNote').textContent = me.canSaveModel
+    ? `開いた VRM はサーバーに保存されます${me.auth ? '（共有するまで、使えるのは自分と管理者だけです）' : ''}。`
+    : me.canSave === false ? '⚠ お試し中のため、VRM をサーバーに保存できません。開いた VRM は送信されず、この画面を閉じるまで使えます。保存するには、先生にクラスと許可リストへの登録を頼んでください。'
+    : '⚠ このアカウントでは、VRM をサーバーに保存できません（保存できるのは、許可リストに登録された人だけです）。開いた VRM は送信されず、この画面を閉じるまで使えます。保存したいときは、先生（管理者）に頼んでください。';
   syncLib();
   try { await loadLibrary(); openSavedModel(); } catch (err) { libStatus('保存したモデルの一覧を読み込めませんでした: ' + err.message); }
 }
@@ -2551,6 +2577,7 @@ $('poseFile').onchange = async () => {
 pose3d = {
   cellChanged, bake, fixKeys, invalidateAll, getStage, setStage, useServer,
   modelSaved: () => saving,
+  modelUnsaved: () => !!vrm && !modelId,
   cleanPoses: list => Array.from({ length: N }, (_, i) => cleanPose(Array.isArray(list) ? list[i] : null)),
   poseAt: g => (THREE || isKey(poseCell(g)) ? poseAt(g) : null),   // 補間にはライブラリが要る
   hasModel: () => !!vrm,

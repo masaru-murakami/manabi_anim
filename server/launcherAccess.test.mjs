@@ -63,6 +63,19 @@ test("許可リストの人でも、クラスでアニメがオンでなけれ�
   assert.equal((await u.call("/api/works")).status, 200); // 見ることはできる
 });
 
+test("3D モデルの保存には、クラスの許可と許可リストの両方が必要", async () => {
+  const gltf = Buffer.from(JSON.stringify({ asset: { version: "2.0" }, extensionsUsed: ["VRM"], extensions: { VRM: {} } }).padEnd(200)), head = Buffer.alloc(20);
+  head.write("glTF", 0); head.writeUInt32LE(2, 4); head.writeUInt32LE(20 + gltf.length, 8); head.writeUInt32LE(gltf.length, 12); head.write("JSON", 16);
+  const save = (u) => u.call("/api/avatars?name=x", { method: "POST", headers: { "content-type": "application/octet-stream" }, body: Buffer.concat([head, gltf]) });
+  const boss = await login("boss@example.com"), cls = await login("cls@other.example"), kid = await login("kid@school.example");
+  assert.deepEqual([(await me(cls)).canSave, (await me(cls)).canSaveModel], [true, false]); // クラスだけ: 作品は保存できるが、モデルは保存できない
+  const r = await save(cls); assert.equal(r.status, 403); assert.match((await r.json()).error, /許可リスト/);
+  assert.equal((await boss.call("/api/admin/allowlist", json("POST", { emails: "cls@other.example kid@school.example" }))).status, 200);
+  assert.equal((await me(kid)).canSaveModel, false); assert.equal((await save(kid)).status, 403); // 許可リストだけ
+  assert.equal((await me(cls)).canSaveModel, true); assert.equal((await save(cls)).status, 200); // 両方
+  for (const e of ["cls@other.example", "kid@school.example"]) assert.equal((await boss.call("/api/admin/allowlist", json("DELETE", { email: e }))).status, 200);
+});
+
 test("管理者は台帳に無くても保存できる。どのクラスにも許可リストにも無い人はログインできない", async () => {
   const boss = await login("boss@example.com");
   assert.equal((await me(boss)).canSave, true);
