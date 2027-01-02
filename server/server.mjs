@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAuth } from "./auth.mjs";
+import { createLauncherAccess } from "./launcherAccess.mjs";
 import { createInvites } from "./invites.mjs";
 import { createAllowlist, isEmail, normalizeEmail, parseEmails } from "./allowlist.mjs";
 import { createMailer, inviteText } from "./mail.mjs";
@@ -20,12 +21,14 @@ const bad = (message, status = 400) => Object.assign(new Error(message), { statu
 export function createApp(env = process.env, { fetchFn = fetch, smtpConnect } = {}) {
   const DATA = env.ANIM_DATA || "data"; // 作品・許可リスト・招待コード(公開時はバケットへ同期する)
   mkdirSync(DATA, { recursive: true });
-  const invites = createInvites(DATA), allowlist = createAllowlist(DATA), auth = createAuth(env, { fetchFn, invites, allowlist });
+  const access = createLauncherAccess(env, { fetchFn }); // ランチャーのクラス台帳(保存してよい人)
+  const invites = createInvites(DATA), allowlist = createAllowlist(DATA), auth = createAuth(env, { fetchFn, invites, allowlist, access });
   const mailer = createMailer(env, { connect: smtpConnect }), works = createWorks(DATA);
   const models = createModels(env.ANIM_ASSETS || DATA); // 3D モデル(公開時はバケットをマウントする)
   const CHUNKS = join(env.ANIM_TMP || tmpdir(), "anim-chunks");
 
   const app = express();
+  app.locals.access = access; // テストで覚えている答えを消すため
   app.disable("x-powered-by");
   app.use((req, res, next) => { // 別サイトからの書き込みを拒否
     res.set("X-Content-Type-Options", "nosniff");
@@ -60,6 +63,25 @@ export function createApp(env = process.env, { fetchFn = fetch, smtpConnect } = 
     if (req.method === "GET" && (req.path === "/" || req.path.endsWith(".html"))) return res.redirect(`/login.html?next=${encodeURIComponent(req.originalUrl)}`);
     res.status(401).json({ error: "ログインしてください" });
   });
+  // 保存してよいか(費用の管理): ランチャーの台帳を使うときは、そのクラスで「マナビアニメ」がオンの人と管理者だけ。
+  // ほかの人(許可リスト・招待コードの人も)はお試し扱いで、画面は使えるが保存はできない。台帳を使わない環境は今までどおり全員保存できる
+  app.use(async (req, res, next) => {
+    try {
+      const u = req.user;
+      if (!access.enabled || !u.uid) { u.canSave = true; return next(); }
+      const a = u.email ? await access.lookup(u.email) : null;
+      if (u.viaClass && !a?.known && !a?.error) { // クラスから外れた(または期限が過ぎた)人は、ログインし直してもらう
+        res.set("Set-Cookie", auth.logoutCookie());
+        if (req.method === "GET" && (req.path === "/" || req.path.endsWith(".html"))) return res.redirect("/login.html");
+        return res.status(401).json({ error: "ログインしてください" });
+      }
+      u.canSave = u.admin || a?.perms?.anim === true;
+      u.canSaveModel = u.canSaveModel && u.canSave; // 3D モデルは、台帳の許可に加えて、許可リストに載っていることも必要
+      u.accessError = a?.error ?? null;
+      next();
+    } catch (e) { next(e); }
+  });
+  const saver = (req, _res, next) => next(req.user.canSave ? undefined : bad(req.user.accessError ? "保存してよいかを確かめられませんでした。しばらくしてからやり直してください" : "お試し中のため保存できません。保存するには、先生にクラスへの登録を頼んでください", 403));
   // 利用者の名前と管理者かどうかを控える(管理者の作品一覧に名前を出すため)
   app.use((req, _res, next) => {
     const { uid, name, admin } = req.user; if (!uid) return next();
@@ -73,7 +95,7 @@ export function createApp(env = process.env, { fetchFn = fetch, smtpConnect } = 
   app.get("/", (_req, res) => res.sendFile(join(ROOT, "public", "home.html")));
   app.use(express.static(join(ROOT, "public"), { index: false }));
 
-  app.get("/api/me", (req, res) => res.json({ auth: auth.enabled, name: req.user.name, admin: req.user.admin, guest: req.user.guest, canSaveModel: req.user.canSaveModel }));
+  app.get("/api/me", (req, res) => res.json({ auth: auth.enabled, name: req.user.name, admin: req.user.admin, guest: req.user.guest, canSave: req.user.canSave, canSaveModel: req.user.canSaveModel }));
 
   // ---- 作品 ----
   // 見られる: 自分の作品・管理者は全員の作品・「全員に公開」の作品。直せる・消せる: 自分の作品と管理者
@@ -107,13 +129,13 @@ export function createApp(env = process.env, { fetchFn = fetch, smtpConnect } = 
     });
   }
   /** 作品の保存。:id が "new" なら新しく作る。?base= に編集のもとにした版 */
-  app.put("/api/works/:id", express.json({ limit: PROJECT_MAX }), (req, res) => {
+  app.put("/api/works/:id", saver, express.json({ limit: PROJECT_MAX }), (req, res) => {
     const t = writable(req), id = req.params.id === "new" ? works.newId() : req.params.id;
     const base = req.query.base === undefined ? undefined : Number(req.query.base);
     if (req.params.id !== "new" && base === undefined) throw bad("版(base)がありません");
     res.json(row(works.save(t.uid, id, req.body, { base, create: req.params.id === "new" && !t.other }), t.uid, req.user));
   });
-  app.put("/api/works/:id/video", express.raw({ type: "*/*", limit: VIDEO_MAX }), (req, res) => {
+  app.put("/api/works/:id/video", saver, express.raw({ type: "*/*", limit: VIDEO_MAX }), (req, res) => {
     const t = writable(req); res.json(row(works.saveVideo(t.uid, req.params.id, req.body), t.uid, req.user));
   });
   app.patch("/api/works/:id", adminOnly, express.json({ limit: "2kb" }), (req, res) => { // 全員に公開(管理者)
@@ -127,7 +149,7 @@ export function createApp(env = process.env, { fetchFn = fetch, smtpConnect } = 
   const tooBig = () => bad(`モデルは1ファイル ${MODEL_MAX / 1048576}MB までです`, 413);
   // 大きい本文の分割送信(Cloud Run は1リクエスト約32MBまで): 先に PUT /api/chunks/<id>/<n> で送り、保存の API に ?upload=<id>&parts=<数> を付ける
   const chunkDir = (u, id) => { if (!/^[a-z0-9]{8,32}$/.test(id)) throw bad("invalid upload id"); return join(CHUNKS, u.uid ?? "local", id); };
-  app.put("/api/chunks/:id/:n", savers, express.raw({ type: "*/*", limit: CHUNK }), (req, res) => {
+  app.put("/api/chunks/:id/:n", saver, savers, express.raw({ type: "*/*", limit: CHUNK }), (req, res) => {
     const n = Number(req.params.n), d = chunkDir(req.user, req.params.id), mine = dirname(d);
     if (!Number.isInteger(n) || n < 0 || n >= PARTS_MAX || !Buffer.isBuffer(req.body)) throw bad("invalid chunk");
     if (n === 0 && existsSync(mine)) for (const x of readdirSync(mine)) if (Date.now() - statSync(join(mine, x)).mtimeMs > 3600000) rmSync(join(mine, x), { recursive: true, force: true }); // 途中でやめた送信の残り
@@ -148,7 +170,7 @@ export function createApp(env = process.env, { fetchFn = fetch, smtpConnect } = 
   };
   const modelBody = (req, res, next) => express.raw({ type: "*/*", limit: req.user.admin ? MAX_BODY : MODEL_MAX })(req, res, (e) => next(e?.status === 413 ? tooBig() : e));
   app.get("/api/avatars", (req, res) => res.json(models.list(req.user)));
-  app.post("/api/avatars", savers, joinChunks, modelBody, (req, res) => res.json(models.add(req.user, req.query.name, req.body)));
+  app.post("/api/avatars", saver, savers, joinChunks, modelBody, (req, res) => res.json(models.add(req.user, req.query.name, req.body)));
   app.patch("/api/avatars/:id", express.json({ limit: "2kb" }), (req, res) => {
     if (typeof req.body?.shared !== "boolean") throw bad("invalid request");
     res.json(models.setShared(req.user, req.params.id, req.body.shared));

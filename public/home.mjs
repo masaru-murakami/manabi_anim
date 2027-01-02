@@ -12,7 +12,7 @@ async function api(url, opts) {
 const q = (w) => (w.mine || !w.owner ? "" : `?owner=${encodeURIComponent(w.owner)}`);
 const day = (t) => new Date(t).toLocaleString("ja-JP", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
 const me = await api("/api/me");
-$("who").textContent = me.auth ? `${me.name ?? ""}${me.guest ? "(招待コード)" : ""}` : "手元で動いています(ログインなし)";
+$("who").textContent = me.auth ? `${me.name ?? ""}${me.guest ? "(招待コード)" : ""}${me.canSave === false ? "・お試し中(保存はできません)" : ""}` : "手元で動いています(ログインなし)";
 $("adminLink").hidden = !me.admin; $("logout").hidden = !me.auth;
 $("logout").onclick = async () => { await fetch("/api/auth/logout", { method: "POST" }); location.href = "/login.html"; };
 
