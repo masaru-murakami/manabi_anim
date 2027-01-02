@@ -10,6 +10,7 @@
 #   漫画とモデルを共用するときは、漫画のモデル用バケットを指定する(一度つなげば、次からは指定しなくてよい): ASSET_BUCKET=<漫画のバケット> bash deploy/deploy.sh
 #   (漫画が別のプロジェクトにあるときは、そのバケットの権限を、漫画側の管理者が付ける。足りなければ手順を表示して止まる)
 set -euo pipefail
+export MSYS2_ARG_CONV_EXCL="/mnt/;volume=;name=;^|^" # Windows の Git Bash が、/mnt/assets を Windows のパスに書き換えるのを防ぐ(ほかの環境では何もしない)
 cd "$(dirname "$0")/.."
 PROJECT=${PROJECT:-gamefes} REGION=${REGION:-asia-northeast1} SERVICE=${SERVICE:-manabi-anim} FROM=${FROM:-manabi-manzai}
 die() { echo "エラー: $*" >&2; exit 1; }
